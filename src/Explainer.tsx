@@ -817,7 +817,13 @@ export default function Explainer() {
             <div className="short-side">
               <strong>{made.title}</strong>
               <span className="hint muted" style={{ margin: 0 }}>
-                {made.seconds.toFixed(1)}s · {(made.bytes / 1e6).toFixed(1)} MB · {made.style}
+                {made.seconds.toFixed(1)}s
+                {/* The skill decides the real length — the page says how long
+                    it is. Asking for three minutes and being handed eighty
+                    seconds is the likeliest way a long one goes wrong, so it
+                    is said here rather than left to be noticed. */}
+                {made.asked ? ` — you asked for ${lengthLabel(made.asked)}` : ""} ·{" "}
+                {(made.bytes / 1e6).toFixed(1)} MB · {made.style}
               </span>
               <button className="btn ghost tiny" onClick={() => show(made.file)}>
                 {isTauri() ? "Show the MP4 in Finder" : "Open the MP4"}
@@ -914,7 +920,8 @@ export default function Explainer() {
                 <button className="take-main" onClick={() => setMade(item)}>
                   <span className="take-text">{item.title}</span>
                   <span className="take-meta">
-                    {new Date(item.created).toLocaleString()} · {item.seconds.toFixed(0)}s ·{" "}
+                    {new Date(item.created).toLocaleString()} · {item.seconds.toFixed(0)}s
+                    {item.asked ? ` of ${item.asked}s asked` : ""} ·{" "}
                     {(item.bytes / 1e6).toFixed(1)} MB · {item.style.replace("explainer-", "")}
                   </span>
                 </button>

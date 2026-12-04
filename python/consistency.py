@@ -38,8 +38,48 @@ _FRAME, _HOP = 2048, 512
 # So pitch does the work and timbre only catches gross breaks — which is right,
 # given timbre also moves with phonetic content.
 #: A chunk beyond *either* limit is re-rolled.
-MAX_SEMITONES = 2.0
+#:
+#: The pitch limit was 2.0, which is *inside* the spread the line above had
+#: already measured, and that is self-defeating: it marks ordinary prosody as
+#: drift and no re-roll can fix it, because the new take lands somewhere in
+#: the same band. Measured across two full takes of one scene, forty chunks of
+#: one cloned voice, median F0 per sentence:
+#:
+#:     take one   250–326 Hz   (±2.9 semitones about the median)
+#:     take two   248–322 Hz   (±2.4 semitones about the median)
+#:     over 2.0 semitones: 6 of 40    over 2.5: 1 of 40    over 3.0: none
+#:
+#: Timbre over the same forty chunks never passed 0.022, against the 0.038 a
+#: different voice measures — so timbre is doing the catching it was meant to
+#: and pitch was crying wolf on 15% of every read. One scene was re-rolled
+#: four times and still came out with four chunks "off the voice", because
+#: sentence-to-sentence pitch movement is the performance, not a fault.
+MAX_SEMITONES = 3.0
 MAX_TIMBRE = 0.05
+
+#: The least speech a single voice print may be trusted on, in seconds.
+#:
+#: A print is a median pitch and a mean timbre over frames, so on a short clip
+#: it is a statistic of too few of them. Measured on six real takes from this
+#: machine's own library, comparing every window of a given length against the
+#: whole take's print:
+#:
+#:   window    worst pitch gap   worst timbre   windows called "drifted"
+#:    0.5 s    20.0 semitones        0.068         20% of 839
+#:    1.0 s    12.7                  0.034         10% of 861
+#:    1.5 s     6.5                  0.028        4.9% of 855
+#:    2.0 s     6.1                  0.029        4.1% of 903
+#:    3.0 s     5.1                  0.023        1.9% of 923
+#:    4.0 s     4.0                  0.019        0.9% of 918
+#:
+#: Some of that spread is real: one sentence does differ from the median of a
+#: whole read, which is what `MAX_SEMITONES` was widened for. Below a second
+#: and a half it is not real — twenty semitones is not a voice drifting, it is
+#: a pitch median taken on a handful of frames. So a second and a half is the
+#: floor for trusting one print on its own, both for settling what a film's
+#: voice is and for accusing a chunk of having left it. Above three measurable
+#: chunks the median is its own safeguard and this does not apply.
+MIN_PRINT_SECONDS = 1.5
 
 
 @dataclass(frozen=True)

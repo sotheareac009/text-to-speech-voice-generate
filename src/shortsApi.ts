@@ -498,6 +498,8 @@ export interface ExplainerItem {
   file: string;
   page?: string;
   seconds: number;
+  /** Present only when the finished video is not the length that was asked. */
+  asked?: number;
   bytes: number;
   created: number;
 }

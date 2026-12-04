@@ -12,8 +12,14 @@ import {
   type Cleanup,
   type ShareTarget,
   synthesize,
+  synthesizeLong,
+  synthesizeScript,
+  joinClips,
+  speechSeconds,
+  type LongProgress,
   type BuiltinVoice,
   type Clip,
+  type SceneCheck,
   type EngineStatus,
   type Health,
   type TunerCatalog,
@@ -36,6 +42,7 @@ import {
 } from "./install";
 import { Block } from "./Block";
 import Shorts from "./Shorts";
+import { looksLikeScript, readScript, sceneLabel, spokenScenes } from "./script";
 import Motion from "./Motion";
 import Explainer from "./Explainer";
 import Dub from "./Dub";
@@ -124,6 +131,204 @@ interface Take {
  */
 const HISTORY_LIMIT = 20;
 const TAKES_KEY = "voice-studio-takes";
+const VOICED_KEY = "voice-studio-voiced-scenes";
+
+/**
+ * The scenes already voiced, from the last time the app was open.
+ *
+ * Without this, closing the app throws away which scenes have a voice, and the
+ * next Generate reads all fifteen again — an hour and a half, to redo work
+ * that is sitting on disk. The clips themselves outlive the window; only the
+ * knowledge of which words they say would have been lost.
+ */
+/**
+ * Delivered loudness, with the figure it was aiming at.
+ *
+ * The target matters as much as the number: mastering sets the gain to hit it
+ * and the limiter then takes the peaks off, so the delivered figure always
+ * sits a little under. Printed bare, a correct -14.8 against the punchy
+ * preset's -14.0 reads as a fault, which is exactly how it was once reported.
+ *
+ * Every field is checked rather than trusted, because a scene voiced by an
+ * earlier build is restored from the browser's own storage and will not have
+ * the fields added since. One `undefined.toFixed()` in here takes the whole
+ * window white, and the thing it would be reporting is a detail.
+ */
+/** Every count a check carries, at zero. The shape a stale clip is filled to. */
+const BLANK_CHECK: SceneCheck = {
+  ok: true,
+  note: "",
+  lufs: null,
+  targetLufs: null,
+  preset: "",
+  rate: null,
+  filmRate: null,
+  offPace: 0,
+  chunks: 0,
+  rerolled: 0,
+  drifted: 0,
+  paced: 0,
+  clamped: 0,
+  redone: 0,
+  misread: 0,
+};
+
+function loudnessLine(check: SceneCheck): string {
+  if (typeof check.lufs !== "number" || !Number.isFinite(check.lufs)) return "";
+  const target = check.targetLufs;
+  if (typeof target !== "number" || !Number.isFinite(target)) {
+    return ` · ${check.lufs.toFixed(1)} LUFS`;
+  }
+  return ` · ${check.lufs.toFixed(1)} LUFS of ${target.toFixed(0)}`;
+}
+
+function loadVoiced(): Map<string, Clip> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VOICED_KEY) || "[]");
+    if (!Array.isArray(raw)) return new Map();
+    return new Map(
+      raw
+        .filter(
+          (pair: unknown): pair is [string, Clip] =>
+            Array.isArray(pair) &&
+            typeof pair[0] === "string" &&
+            !!pair[1] &&
+            typeof (pair[1] as Clip).id === "string" &&
+            typeof (pair[1] as Clip).url === "string",
+        )
+        // A clip written by an earlier build is missing every field added
+        // since, and `undefined` is not `null`, so a guard written against
+        // null lets it straight through to `.toFixed()`. Fill the check in
+        // here instead of defending at each place it is read.
+        .map(([body, clip]): [string, Clip] => [
+          body,
+          clip.check ? { ...clip, check: { ...BLANK_CHECK, ...clip.check } } : clip,
+        ]),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Seconds of speech past which a read is handled as a job rather than a
+ * request.
+ *
+ * The engine renders at roughly four times the length of the audio, so a
+ * minute of speech is already several minutes of waiting with nothing to look
+ * at and no way to stop it. Below this the direct path is better: polling once
+ * a second would be most of a short read's wait.
+ */
+const LONG_READ_SECONDS = 60;
+
+/** The longest read the engine takes in one piece — `LONG_LIMIT_SECONDS` in
+ *  `server.py`. Shown here so a script that is too long is caught in the box
+ *  rather than after it has been sent. */
+const READ_LIMIT_SECONDS = 12 * 60;
+
+/** A read that has been asked for but has not said anything about itself yet. */
+const WAITING: LongProgress = {
+  phase: "starting",
+  done: 0,
+  total: 0,
+  saying: "",
+  elapsedSec: 0,
+  part: 0,
+  parts: 1,
+  partTitle: "",
+  clips: [],
+};
+
+/** Seconds as m:ss, for talking about minutes of speech rather than hundreds
+ *  of characters. */
+function clock(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+/** What a long read is doing, in words. The phases after "speaking" are the
+ *  ones that make the read sound like one person at one pace, and they are
+ *  quick — but they are not nothing, and a bar that sat at 100% through them
+ *  would look stuck. */
+/**
+ * A text box as tall as its own text.
+ *
+ * A scene of a screenplay is paragraphs, not a line, and they are not all the
+ * same length: one scene is two sentences and the next is a page. A fixed
+ * height is wrong for both — it hides most of the long ones behind a scrollbar
+ * inside a card that is itself inside a scrolling page, which is the one
+ * arrangement where you cannot read anything.
+ *
+ * So the height is measured from the content. It is re-measured when the words
+ * change, when the window changes width and the lines re-wrap, and once the
+ * fonts have loaded, because Khmer type arrives after the first paint and is
+ * taller than what it replaces.
+ */
+function ScriptText({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const fit = useCallback(() => {
+    const el = box.current;
+    if (!el) return;
+    // Back to nothing first: scrollHeight never shrinks below the height it
+    // is already set to, so without this a shortened scene stays tall.
+    el.style.height = "auto";
+    // scrollHeight is the content and its padding, and the box is sized
+    // border-box, so the border has to be added back or the last line stays
+    // cut off. Measured in a browser: two pixels of every card were hidden.
+    const border = el.offsetHeight - el.clientHeight;
+    el.style.height = `${el.scrollHeight + border}px`;
+  }, []);
+
+  useEffect(fit, [value, fit]);
+  useEffect(() => {
+    window.addEventListener("resize", fit);
+    void document.fonts?.ready.then(fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [fit]);
+
+  return (
+    <textarea
+      ref={box}
+      className="script scene-text"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+function readingLine(reading: LongProgress): string {
+  // Which scene, when there is more than one. The sentence count alone is
+  // meaningless over a screenplay: "48 of 212" says nothing about how far in
+  // you are, and the scene number is what the script itself is numbered by.
+  const scene = reading.parts > 1 ? `Scene ${reading.part + 1} of ${reading.parts} · ` : "";
+  switch (reading.phase) {
+    case "starting":
+      return "Starting the read…";
+    case "speaking": {
+      const left =
+        reading.etaSec !== undefined && reading.etaSec > 0
+          ? ` · about ${clock(reading.etaSec)} left`
+          : "";
+      return `${scene}reading ${reading.done} of ${reading.total}${left}`;
+    }
+    case "redo":
+      return `${scene}redoing a sentence that came out wrong`;
+    case "voice":
+      return `${scene}evening out the voice`;
+    case "pace":
+      return `${scene}evening out the pace`;
+    case "mastering":
+      return `${scene}mastering`;
+    default:
+      return "Finishing…";
+  }
+}
 
 /** Takes from the last session, ignoring anything that is not one. */
 function loadTakes(): Take[] {
@@ -246,6 +451,30 @@ function App() {
 
   const [text, setText] = useState("");
   const [generating, setGenerating] = useState(false);
+  //: A read too long to sit inside one request reports its progress instead,
+  //: and can be called off. Null whenever no such read is going.
+  const [reading, setReading] = useState<LongProgress | null>(null);
+  /**
+   * The voice already made for each scene, kept against the exact words it was
+   * made from.
+   *
+   * Keyed by the words rather than by the scene's position, and that is the
+   * whole trick. Edit a scene and it no longer has a voice, so the next
+   * Generate reads it again — which is what you want, because the clip on disk
+   * says the old line. Put the words back and its voice returns. Reorder the
+   * scenes, or insert one, and nothing is mislabelled. Position-keyed, every
+   * one of those cases silently pairs a scene with the wrong audio.
+   */
+  const [voiced, setVoiced] = useState<Map<string, Clip>>(loadVoiced);
+  //: The read the film's voice, level and pace were settled by. A scene read
+  //: again has to be held to it, or it comes out on its own standard and does
+  //: not match the scenes either side of it.
+  const [heldBy, setHeldBy] = useState("");
+  //: Which scene is being read on its own, if any.
+  const [oneScene, setOneScene] = useState(-1);
+  //: Set while the finished scenes are being put together into one read.
+  const [joining, setJoining] = useState(false);
+  const stopRead = useRef<AbortController | null>(null);
   // Every take this session (and the last), newest first, with the one being
   // shown. A generate used to replace the result outright, which threw away a
   // take that may well have been the better one.
@@ -333,6 +562,17 @@ function App() {
       /* blocked storage: history just won't survive a restart */
     }
   }, [takes]);
+
+  // Which scenes have a voice, kept across restarts: the clips are on disk
+  // either way, and forgetting which words they say would mean reading a
+  // whole script again for nothing.
+  useEffect(() => {
+    try {
+      localStorage.setItem(VOICED_KEY, JSON.stringify([...voiced]));
+    } catch {
+      /* blocked storage: the scenes just won't survive a restart */
+    }
+  }, [voiced]);
 
   // Clips restored from the last session may no longer be on disk — the engine
   // keeps only the newest 20, and someone else's engine may be answering on
@@ -467,6 +707,67 @@ function App() {
     }
   }
 
+  /**
+   * Read one scene again, held to the film the rest of it was read with.
+   *
+   * This is the point of the check: a scene the engine flagged can be redone
+   * in a couple of minutes instead of the whole script being read again. The
+   * `heldBy` id is what keeps it matching — without it the scene is levelled
+   * and paced against its own median, which measured 32% adrift from the rest.
+   */
+  async function readOneScene(index: number) {
+    const scene = scenes[index];
+    if (!scene?.body.trim()) return;
+    setError("");
+    setOneScene(index);
+    const stopper = new AbortController();
+    stopRead.current = stopper;
+    setReading(WAITING);
+    try {
+      const direction = tuning
+        ? { ...tuning, style: tunerOn ? tuning.style : "" }
+        : undefined;
+      const [made] = await synthesizeScript(
+        mode === UPLOAD ? voiceId : mode,
+        [{ title: sceneLabel(scene, index), text: scene.body }],
+        direction,
+        setReading,
+        stopper.signal,
+        // Held to the film, if the film has settled on anything yet. Without
+        // this a single scene is paced against its own median and comes out
+        // adrift from the ones either side of it.
+        heldBy || undefined,
+      );
+      if (!made) throw new Error("Nothing was read.");
+      remember(scene.body, made);
+      setTakes((prev) =>
+        [{ clip: made, text: scene.body, voice: voiceLabel, at: Date.now() }, ...prev].slice(
+          0,
+          HISTORY_LIMIT,
+        ),
+      );
+      setSelectedId(made.id);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      stopRead.current = null;
+      setReading(null);
+      setOneScene(-1);
+    }
+  }
+
+  /** File a finished scene against the words it was read from. */
+  function remember(words: string, clip: Clip) {
+    setVoiced((prev) => new Map(prev).set(words, clip));
+  }
+
+  /** Put every voiced scene together, in script order, into one read. */
+  async function joinScenes() {
+    const ids = toRead.map((scene) => voiced.get(scene.body)?.id).filter(Boolean) as string[];
+    if (ids.length < 2) return null;
+    return joinClips(ids);
+  }
+
   async function onGenerate() {
     setError("");
     setSavedTo("");
@@ -479,14 +780,94 @@ function App() {
       const direction = tuning
         ? { ...tuning, style: tunerOn ? tuning.style : "" }
         : undefined;
-      const made = await synthesize(mode === UPLOAD ? voiceId : mode, text, direction);
+      const voiceNow = mode === UPLOAD ? voiceId : mode;
+      // Past about a minute of speech a read is many generations and many
+      // minutes, so it goes through the engine's job instead of a request:
+      // same pipeline, but it says where it is and it can be called off. Short
+      // reads keep the direct path — polling once a second would be most of
+      // their wait.
+      // A script is read a scene at a time: each one is its own clip, which is
+      // what you want against picture anyway, and all of them are held to one
+      // voice, level and pace so they are a performance rather than a pile.
+      let fresh: { clip: Clip; text: string }[];
+      if (toRead.length) {
+        // Only what has no voice yet. A scene whose words were edited has none
+        // either, because the voice is filed against the words it said — so
+        // changing two lines of a nineteen-minute script costs two scenes, not
+        // ninety minutes.
+        const missing = toRead.filter((scene) => !voiced.has(scene.body));
+        fresh = [];
+        if (missing.length) {
+          const stopper = new AbortController();
+          stopRead.current = stopper;
+          setReading(WAITING);
+          try {
+            const clips = await synthesizeScript(
+              voiceNow,
+              missing.map((scene) => ({
+                title: sceneLabel(scene, scenes.indexOf(scene)),
+                text: scene.body,
+              })),
+              direction,
+              (progress, plan) => {
+                setReading(progress);
+                // Scenes are saved as they finish, so they appear on their own
+                // cards during the read rather than all at the end.
+                progress.clips.forEach((clip, i) => {
+                  const words = missing[i]?.body;
+                  if (words !== undefined) remember(words, clip);
+                });
+                setHeldBy(plan.id);
+              },
+              stopper.signal,
+              // Already-voiced scenes were held to an earlier read, so the new
+              // ones have to be held to the same thing or they will not match.
+              heldBy || undefined,
+            );
+            fresh = clips.map((clip, i) => ({ clip, text: missing[i]?.body ?? "" }));
+          } finally {
+            stopRead.current = null;
+            setReading(null);
+          }
+        }
+        // Then the whole thing, from the scenes that now all have a voice.
+        if (toRead.length > 1) {
+          setJoining(true);
+          try {
+            const whole = await joinScenes();
+            // Last, so it is the one left selected: the whole read is what was
+            // asked for, and the scenes are on their own cards either way.
+            if (whole) {
+              fresh = [...fresh, { clip: whole, text: toRead.map((one) => one.body).join("\n\n") }];
+            }
+          } finally {
+            setJoining(false);
+          }
+        }
+        if (!fresh.length) throw new Error("Every scene already has a voice.");
+      } else if (speechSeconds(text) > LONG_READ_SECONDS) {
+        const stopper = new AbortController();
+        stopRead.current = stopper;
+        setReading(WAITING);
+        try {
+          const made = await synthesizeLong(voiceNow, text, direction, setReading, stopper.signal);
+          fresh = [{ clip: made, text: text.trim() }];
+        } finally {
+          stopRead.current = null;
+          setReading(null);
+        }
+      } else {
+        fresh = [{ clip: await synthesize(voiceNow, text, direction), text: text.trim() }];
+      }
+      if (!fresh.length) throw new Error("Nothing was read.");
+      // Newest first, and a script's scenes in the order they were read.
       setTakes((prev) =>
-        [{ clip: made, text: text.trim(), voice: voiceLabel, at: Date.now() }, ...prev].slice(
-          0,
-          HISTORY_LIMIT,
-        ),
+        [
+          ...fresh.map((one) => ({ ...one, voice: voiceLabel, at: Date.now() })).reverse(),
+          ...prev,
+        ].slice(0, HISTORY_LIMIT),
       );
-      setSelectedId(made.id);
+      setSelectedId(fresh[fresh.length - 1].clip.id);
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -655,7 +1036,46 @@ function App() {
 
   const ready = status === "ready";
   const voiceReady = mode !== UPLOAD || !!voiceId;
-  const canGenerate = ready && voiceReady && text.trim().length > 0 && !generating;
+  // A pasted screenplay is headed sections, and the headings are directions to
+  // whoever is making the film rather than lines to read. Found here, they are
+  // shown as scenes and kept out of the voice.
+  const scenes = looksLikeScript(text) ? readScript(text) : [];
+  const toRead = spokenScenes(scenes);
+
+  /** Put an edited scene back into the script. The box is still the master
+   *  copy — the cards are a view of it — so an edit rewrites it from the
+   *  scenes, headings and all. */
+  function editScene(index: number, body: string) {
+    const next = scenes.map((scene, i) => (i === index ? { ...scene, body } : scene));
+    setText(next.map((scene) => [scene.heading, scene.body].filter(Boolean).join("\n")).join("\n\n"));
+  }
+
+  // How long this script will take to say, so the length of a read is visible
+  // while it is being written rather than after it has been made. Only the
+  // spoken words count: the headings are not read.
+  const willSpeakFor = scenes.length
+    ? toRead.reduce((all, scene) => all + speechSeconds(scene.body), 0)
+    : speechSeconds(text);
+  // A script is read a scene at a time, so what has to fit the ceiling is the
+  // longest scene, not the whole film.
+  const longestScene = toRead.reduce((most, scene) => Math.max(most, speechSeconds(scene.body)), 0);
+  const tooLongToRead = scenes.length
+    ? longestScene > READ_LIMIT_SECONDS
+    : willSpeakFor > READ_LIMIT_SECONDS;
+  // Whether the running engine can read a script at all. The app and the
+  // engine ship together but need not be *running* together: a rebuilt window
+  // talking to an engine still running older code is the one failure here that
+  // is not worth a single minute of anyone's debugging.
+  const engineReadsScripts = (health?.features ?? []).includes("script");
+  const engineTooOld = scenes.length > 0 && status === "ready" && !engineReadsScripts;
+
+  //: Whether the engine could speak at all right now. A scene's own button
+  //: needs this but not the whole-script length test, since it reads one scene.
+  const canSpeak = ready && voiceReady && !generating && !engineTooOld;
+  const canGenerate = canSpeak && text.trim().length > 0 && !tooLongToRead;
+  //: How much of the script is already voiced, so Generate can say what it is
+  //: about to do rather than making you guess whether it will redo everything.
+  const needReading = toRead.filter((scene) => !voiced.has(scene.body)).length;
   const genElapsed = useElapsed(generating);
 
   // What the next Generate will use, in the words the picker uses for it.
@@ -823,6 +1243,129 @@ function App() {
                   onChange={(e) => setText(e.target.value)}
                 />
 
+                {/*
+                  * A pasted screenplay, as its scenes.
+                  *
+                  * The headings are shown because they are how the script is
+                  * navigated, and they are the one thing here the voice never
+                  * says: read aloud, "scene one, colon, leaf house, Takeo
+                  * province, rainy night" ruins every scene it heads. The box
+                  * above is still the master copy, so editing a scene writes
+                  * back into it.
+                  */}
+                {scenes.length > 0 && (
+                  <div className="scene-list">
+                    <div className="scene-list-head">
+                      <strong>
+                        {toRead.length} {toRead.length === 1 ? "scene" : "scenes"}
+                      </strong>
+                      {engineTooOld ? (
+                        <span className="count scene-check off">
+                          ⚠ This engine is running older code than the app and cannot read a
+                          script. Quit Voice Studio and open it again.
+                        </span>
+                      ) : (
+                        <span className="count">
+                          titles are shown, never spoken · about {clock(willSpeakFor)} of speech ·
+                          {needReading === 0
+                            ? " every scene has a voice"
+                            : ` ${toRead.length - needReading} of ${toRead.length} voiced`}
+                        </span>
+                      )}
+                    </div>
+                    <div className="scenes">
+                      {scenes.map((scene, i) => {
+                        const spoken = scene.body.trim().length > 0;
+                        const clip = voiced.get(scene.body) ?? null;
+                        // Matched on the heading the engine is reading, not on
+                        // a position: a read that covers only the scenes still
+                        // missing numbers its parts 0, 1, 2 regardless of where
+                        // in the script they sit, so a position would light up
+                        // the wrong card.
+                        const onNow =
+                          !!reading && !!scene.heading && reading.partTitle === sceneLabel(scene, i);
+                        if (!spoken) {
+                          // A part heads a group of scenes and has no words of
+                          // its own, so it is a divider rather than a card.
+                          return (
+                            <div className="scene-part" key={i}>
+                              {sceneLabel(scene, i)}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className={`scene words-only${onNow ? " reading" : ""}`} key={i}>
+                            <div className="scene-words">
+                              <div className="scene-head">
+                                <strong>{sceneLabel(scene, i)}</strong>
+                                <span className="count">
+                                  {clip
+                                    ? `${clock(clip.durationSec)} read`
+                                    : onNow
+                                      ? "reading…"
+                                      : `about ${clock(speechSeconds(scene.body))}`}
+                                </span>
+                              </div>
+                              <ScriptText
+                                value={scene.body}
+                                onChange={(next) => editScene(i, next)}
+                              />
+                              {/*
+                                * Every scene gets this, voiced or not. A button
+                                * that appears only once there is already audio
+                                * is a button you cannot use to make the audio.
+                                */}
+                              <div className="scene-voice">
+                                {clip && <audio src={clip.url} controls preload="metadata" />}
+                                <button
+                                  className={`btn ${clip ? "ghost" : "primary"} tiny`}
+                                  disabled={generating || oneScene >= 0 || !canSpeak}
+                                  onClick={() => readOneScene(i)}
+                                  title={
+                                    clip
+                                      ? "Reads this scene again, held to the same voice, level and pace as the rest"
+                                      : "Reads this scene only, held to the same voice, level and pace as the rest"
+                                  }
+                                >
+                                  {oneScene === i
+                                    ? "Reading…"
+                                    : clip
+                                      ? "Read again"
+                                      : "Generate voice"}
+                                </button>
+                              </div>
+                              {/*
+                                * What this scene came out as, measured. The
+                                * whole reason it is here: a nineteen-minute
+                                * script is an hour and a half of the machine's
+                                * time, and finding the one sentence that did
+                                * not come into line by listening to all of it
+                                * is not a reasonable thing to ask of anybody.
+                                */}
+                              {clip?.check && (
+                                <p
+                                  className={`scene-check ${clip.check.ok ? "ok" : "off"}`}
+                                  title={
+                                    `${clip.check.chunks} sentences · ` +
+                                    `${clip.check.rerolled} regenerated for the voice · ` +
+                                    `${clip.check.redone} redone for coming out wrong · ` +
+                                    `${clip.check.paced} brought onto the pace`
+                                  }
+                                >
+                                  {clip.check.ok ? "✓" : "⚠"} {clip.check.note}
+                                  {loudnessLine(clip.check)}
+                                  {clip.check.offPace > 0.005 &&
+                                    ` · ${(clip.check.offPace * 100).toFixed(0)}% off the film's pace`}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {mode === UPLOAD && !voiceId && (
                   <p className="hint muted">
                     No cloned voice yet —{" "}
@@ -835,10 +1378,47 @@ function App() {
               </Block>
 
               <div className="block-foot standalone">
-                <span className="count">{text.trim().length} characters</span>
-                <button className="btn primary" onClick={onGenerate} disabled={!canGenerate}>
-                  {generating ? `Generating… ${genElapsed}s` : "Generate speech"}
-                </button>
+                <span className="count">
+                  {text.trim().length} characters
+                  {willSpeakFor >= 20 && ` · about ${clock(willSpeakFor)} of speech`}
+                  {tooLongToRead &&
+                    ` · longer than the ${clock(READ_LIMIT_SECONDS)} one read holds — split it`}
+                </span>
+                {joining ? (
+                  <span className="count">Putting the scenes together…</span>
+                ) : reading ? (
+                  <>
+                    <span className="count">{readingLine(reading)}</span>
+                    {reading.total > 0 && (
+                      <div className="progress">
+                        <i
+                          style={{
+                            width: `${Math.round((reading.done / reading.total) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                    <button
+                      className="btn ghost"
+                      onClick={() => stopRead.current?.abort()}
+                      title="Stops after the sentence it is on"
+                    >
+                      Stop
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn primary" onClick={onGenerate} disabled={!canGenerate}>
+                    {generating
+                      ? `Generating… ${genElapsed}s`
+                      : toRead.length === 0
+                        ? "Generate speech"
+                        : needReading === 0
+                          ? "Put the scenes together"
+                          : needReading === toRead.length
+                            ? `Read all ${toRead.length} scenes`
+                            : `Read the ${needReading} scene${needReading > 1 ? "s" : ""} left`}
+                  </button>
+                )}
               </div>
 
               {clip && shown && (

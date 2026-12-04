@@ -7,7 +7,9 @@ is why raw news text only comes out partly correct. This module rewrites the
 text the way a Khmer speaker would actually say it, before it reaches the model.
 
 Handles: Khmer digits (០-៩) and Arabic digits (0-9), large numbers, ordinals
-(ទី12 → ទីដប់ពីរ), years, percentages, currency and decimals.
+(ទី12 → ទីដប់ពីរ), years, percentages, currency and decimals. And the
+repetition sign ៗ, which stands in for a word the reader is to say twice and
+which the model cannot read at all — see `khmer_repeat.py`.
 
 Mixed Khmer/English is normalised run by run, which matters more than it
 sounds. Khmer UI copy is full of English product words — "ជ្រើសរើសយក Food &
@@ -22,11 +24,15 @@ out, because the model mumbles bare symbols and single letters.
     # 'ថ្ងៃទីដប់ពីរ ខែឧសភា ឆ្នាំពីរពាន់ម្ភៃប្រាំមួយ'
     normalize_for_speech("ជ្រើសរើសយក Food & Drink")
     # 'ជ្រើសរើសយក Food and Drink'
+    normalize_for_speech("គាត់ដើរបន្តិចម្តងៗ។")
+    # 'គាត់ដើរបន្តិចម្តង បន្តិចម្តង។'
 """
 
 from __future__ import annotations
 
 import re
+
+from khmer_repeat import expand_repeats
 
 # ── Khmer number vocabulary ──────────────────────────────────────────────────
 KHMER_DIGITS = "០១២៣៤៥៦៧៨៩"
@@ -183,6 +189,11 @@ def normalize_khmer(text: str) -> str:
     if not text:
         return text
 
+    # The repeated word written out, before anything else looks at the text:
+    # everything downstream — the chunker, the syllable count, the captions —
+    # should be reading the words that will actually be spoken.
+    text = expand_repeats(text)
+
     # Units attached to a number: 50% → ហាសិបភាគរយ
     for symbol, word in UNITS.items():
         text = text.replace(symbol, word)
@@ -239,6 +250,10 @@ if __name__ == "__main__":
         "ចំណែងកន្លែង What do u sell? ជ្រើសរើសយក Food & Drink រួចចុច Button Create my store ជាការស្រេច",
         "Save 50% today ជាការស្រេច",
         "តម្លៃ 50% និង Costs $20 only",
+    ]
+    samples += [
+        "គាត់ដើរបន្តិចម្តងៗ។",
+        "ក្មេងៗ និយាយយឺតៗ នៅថ្ងៃទី12 ខែឧសភា",
     ]
     for s in samples:
         print("IN :", s)

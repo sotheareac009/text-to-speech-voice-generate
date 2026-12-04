@@ -41,6 +41,10 @@ class Style:
     #: actually reads — the UI snaps the sliders here when the preset changes.
     energy: int
     pace: str
+    #: Tempo this style is actually delivered at, on top of the pace control:
+    #: below 1 is slower. Multiplied with the pace level's own figure, so a
+    #: style can ask for a tempo the three pace levels do not reach.
+    speak_rate: float = 1.0
 
 
 STYLES: dict[str, Style] = {
@@ -98,6 +102,38 @@ STYLES: dict[str, Style] = {
         mastering="broadcast",
         energy=3,
         pace="natural",
+    ),
+    # Reading aloud to a child, which is not the same as narrating. The
+    # storyteller preset is "unhurried" and still lands at about nine
+    # syllables a second, because that is the pace the model reads Khmer at
+    # and the instruction barely moves it. A bedtime read wants about seven,
+    # and it wants the pauses to be long enough to look at the picture: the
+    # silence between sentences is as much of the effect as the voice.
+    "fairytale": Style(
+        key="fairytale",
+        label="Fairy tale",
+        blurb="Reading a story aloud, slowly. Children's tales, folklore, bedtime.",
+        describe=(
+            "gentle fairy-tale storyteller reading aloud to a child, "
+            "warm and soft, unhurried, full of quiet wonder"
+        ),
+        cfg_value=1.8,
+        # Its own voicing: soft, dark and quiet. A dense forward read is the
+        # opposite of this, and the compression that makes an ad land flattens
+        # the hush this needs.
+        mastering="fairytale",
+        energy=2,
+        pace="slow",
+        # With the slow pace's own 0.88 this delivers about 0.86 — roughly
+        # seven and a quarter syllables a second against the model's usual
+        # eight and a half.
+        #
+        # This was 0.90, giving a combined 0.79 and 6.7 syllables a second,
+        # and in use that read as a drag rather than as calm: slow enough that
+        # the listener starts waiting for the end of the sentence, which is
+        # attention, not rest. The pauses are doing more of the settling than
+        # the tempo is, so the tempo can afford to sit closer to natural.
+        speak_rate=0.98,
     ),
     "heartfelt": Style(
         key="heartfelt",
@@ -173,12 +209,33 @@ ENERGY_LEVELS: dict[int, tuple[str, str, float]] = {
     5: ("Full tilt", "very high energy, excited", 0.4),
 }
 
-# Pace: (UI label, phrase for the model, pause left between sentences).
-PACE_LEVELS: dict[str, tuple[str, str, float]] = {
-    "slow": ("Slow", "slower, deliberate pace", 0.30),
-    "natural": ("Natural", "", 0.18),
-    "fast": ("Fast", "slightly faster pace", 0.10),
+# Pace: (UI label, phrase for the model, pause between sentences, tempo).
+#
+# The tempo is the fourth figure and it is the one that does the work. Asking
+# the model for a "slower, deliberate pace" in Khmer changes the delivery a
+# little and the speed hardly at all — measured across four full takes of one
+# scene, every one came back between 8.5 and 9.0 syllables a second whatever
+# the instruction said. So the pause was all "Slow" really moved, and a reader
+# who wanted slower *speech* did not get it.
+#
+# The tempo is applied to the finished pieces with the same pitch-preserving
+# stretch the pace evening uses, which is reliable where the instruction is
+# not: 0.88 is 12% slower, and the pitch moves under a quarter of a semitone.
+#
+# Only "slow" carries one. "fast" is left at 1.0 deliberately: the instruction
+# measurably does speed the model up (-8% on a Khmer sentence, three runs), so
+# a tempo on top would be charging twice for the same thing and would land the
+# read further out than the control says. The asymmetry is the measurement's,
+# not a preference — the model obeys "faster" and ignores "slower".
+PACE_LEVELS: dict[str, tuple[str, str, float, float]] = {
+    "slow": ("Slow", "slower, deliberate pace", 0.30, 0.88),
+    "natural": ("Natural", "", 0.18, 1.00),
+    "fast": ("Fast", "slightly faster pace", 0.10, 1.00),
 }
+
+#: Bounds on the delivered tempo. The stretch is clean well past these, but a
+#: read moved further than this is no longer the performance that was directed.
+SLOWEST, FASTEST = 0.70, 1.30
 
 DEFAULT_ENERGY = 4
 DEFAULT_PACE = "natural"
@@ -195,6 +252,8 @@ class Direction:
     instruction: str
     cfg_value: float
     gap_seconds: float
+    #: Tempo the finished read is delivered at; below 1 is slower.
+    speak_rate: float
     mastering: str
 
 
@@ -214,7 +273,7 @@ def build_direction(
     pace = pace if pace in PACE_LEVELS else preset.pace
 
     _, energy_phrase, cfg_shift = ENERGY_LEVELS[energy]
-    _, pace_phrase, gap = PACE_LEVELS[pace]
+    _, pace_phrase, gap, tempo = PACE_LEVELS[pace]
 
     parts = [preset.describe, energy_phrase, pace_phrase]
     instruction = "(" + ", ".join(p for p in parts if p) + ")"
@@ -228,6 +287,10 @@ def build_direction(
         # off the instruction, above ~3.0 it goes flat and clipped.
         cfg_value=round(min(3.0, max(1.4, preset.cfg_value + cfg_shift)), 2),
         gap_seconds=gap,
+        # The style's tempo and the pace control's multiply, so "Fairy tale"
+        # at "Slow" is slower than either asks for on its own, and moving the
+        # pace control off slow still leaves the style sounding like itself.
+        speak_rate=round(min(FASTEST, max(SLOWEST, tempo * preset.speak_rate)), 3),
         mastering=mastering if mastering is not None else preset.mastering,
     )
 
@@ -266,19 +329,25 @@ def plain_direction(mastering: str = CLEANUP_DEFAULT, pace: str = "natural") -> 
 
       Every one of those is smaller than the run-to-run spread, so there is no
       wording here worth preferring — the model simply does not slow down for
-      Khmer. What "slow" *does* reliably change is the gap below. Genuinely
-      slowing the delivery would need the audio time-stretched after the fact,
-      which is a quality trade-off nobody has asked for yet.
+      Khmer.
 
-    The inter-sentence gap follows the pace either way, since that needs no
-    instruction at all, and it is the part that works in both directions.
+    So the pace control no longer relies on the instruction for its speed. It
+    carries a tempo, applied after the read is made with the same
+    pitch-preserving stretch the pace evening uses, and that is what actually
+    delivers a slower read. The instruction above is kept because it still
+    changes the *delivery* — the phrasing and the weight — which is worth
+    having even when it leaves the speed where it was.
+
+    The inter-sentence gap follows the pace too, since that needs no
+    instruction at all, and it is the part that always worked in both
+    directions.
     """
     pace = pace if pace in PACE_LEVELS else "natural"
-    _, phrase, gap = PACE_LEVELS[pace]
+    _, phrase, gap, tempo = PACE_LEVELS[pace]
     return Direction(
         style="none", energy=DEFAULT_ENERGY, pace=pace,
         instruction=f"({phrase})" if phrase else "",
-        cfg_value=2.0, gap_seconds=gap, mastering=mastering,
+        cfg_value=2.0, gap_seconds=gap, speak_rate=tempo, mastering=mastering,
     )
 
 
@@ -312,8 +381,8 @@ def tuner_catalog() -> dict:
             for v, (label, phrase, _) in sorted(ENERGY_LEVELS.items())
         ],
         "pace": [
-            {"value": k, "label": label, "phrase": phrase}
-            for k, (label, phrase, _) in PACE_LEVELS.items()
+            {"value": k, "label": label, "phrase": phrase, "speak_rate": tempo}
+            for k, (label, phrase, _, tempo) in PACE_LEVELS.items()
         ],
         "defaults": {
             "style": DEFAULT_STYLE,

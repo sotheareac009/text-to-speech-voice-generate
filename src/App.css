@@ -1290,3 +1290,92 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 }
 .stop:hover { background: var(--bad-soft); border-color: var(--bad); }
 .stop:focus-visible { outline: 2px solid var(--bad); outline-offset: 2px; }
+
+/* ── A pasted screenplay, as its scenes ──────────────────────────────────
+   The same card as a Shorts scene, without the picture column: in Studio a
+   scene is only its words. The heading above each one is the script's own,
+   and is the one thing on this screen the voice never reads. */
+.scene-list { margin-top: 14px; }
+.scene-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+.scene-list-head strong { font-size: 0.8rem; }
+.scene.words-only { grid-template-columns: minmax(0, 1fr); }
+/* The scene being read, so a long script shows where it has got to. */
+.scene.reading { border-color: var(--accent); }
+.scene-head strong { text-transform: none; letter-spacing: 0; font-size: 0.78rem; color: var(--fg-soft); }
+/* Sized from its content by `ScriptText`, so: no scrollbar to hide the text
+   behind, and no drag handle whose result the next keystroke would undo. */
+.scene-text {
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
+  resize: none;
+  font-size: 0.92rem;
+  line-height: 1.8;
+  padding: 12px 14px;
+  background: var(--surface);
+}
+/* A part heads a group of scenes and has no words: a divider, not a card. */
+.scene-part {
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 10px 2px 2px;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}
+
+/* What a scene came out as. Quiet when it is in line, and only coloured when
+   there is something to look at: fifteen warnings in a row teaches nothing. */
+.scene-check {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.scene-check.off { color: var(--warn, #e0a33e); }
+.scene-voice .btn.tiny { flex: 0 0 auto; }
+
+/* ── the render-fault screen ──────────────────────────────────────────────
+   Shown only when a render throws, in place of a blank window. Plain and
+   quiet on purpose: it is a message, not a part of the app. */
+.boundary {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 4rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.boundary h1 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+.boundary-note {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.boundary-error {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--warn, #e0a33e);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.boundary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}

@@ -88,6 +88,52 @@ MASTERING: dict[str, Mastering] = {
         target_lufs=-18.0,
         ceiling_db=-1.5,
     ),
+    # A voice to fall asleep to, which is not the same as a quiet voice.
+    #
+    # Every other preset here lifts 4 kHz presence and 8.5 kHz air, because
+    # every other preset wants to hold attention: that pair is what makes a
+    # voice forward, crisp and hard to ignore. For a bedtime read they are the
+    # problem, so this is the one preset that cuts both — the voice recedes
+    # instead of leaning in, and stops asking to be listened to.
+    #
+    # The rest follows from the same idea. Sibilance is the most alerting part
+    # of close speech, so the de-esser works harder here than anywhere else.
+    # The 300 Hz shelf *lifts* where the others cut, because the boxiness they
+    # are fighting is, in small amounts, the warmth of somebody close by. The
+    # gate is left slack so breath and room survive, since a read with the
+    # quiet scrubbed out of it sounds like a machine and keeps you awake. And
+    # the whole thing is delivered 4 dB under the others with the peaks held
+    # much further down, because the thing that wakes a half-asleep listener
+    # is not loudness, it is a sudden change in it.
+    #
+    # Where that last part actually comes from is worth writing down, because
+    # it is not where it looks like it should. Measured on a real scene over
+    # the whole sensible compressor range — threshold -26 to -30, ratio 3 to
+    # 5, attack 6 to 10 ms, release 70 to 200 ms, thirty-six combinations —
+    # the level swing moved only between 6.4 and 7.0 dB. The compressor cannot
+    # flatten a read any further than that; what the numbers above are for is
+    # keeping it *un*-squashed. The startle is held off by the ceiling instead:
+    # at -8 dB against a -20 LUFS target the peaks sit 13 dB over the average
+    # rather than the 17 dB a -3 dB ceiling allowed, and that is the figure a
+    # consonant jumps by. Softness is the tone and the level; the dynamics are
+    # a ceiling, not a ratio.
+    "fairytale": Mastering(
+        key="fairytale",
+        label="Fairy tale (sleepy)",
+        blurb="Soft, dark and quiet. Bedtime stories, lullabies, sleep listening.",
+        high_pass_hz=60.0,          # lower than the rest: keeps the chest warmth
+        low_shelf_db=1.0,           # a little body, for someone close by
+        presence_db=-2.5,           # take the forwardness out
+        air_db=-4.0,                # and the sparkle with it
+        deess_db=7.0,               # the sharpest thing in a soft read
+        gate_floor_db=-36.0,        # slack: let breath and room through
+        threshold_db=-30.0,         # catches most of the read, gently
+        ratio=3.0,                   # modest: evenness here is not the lever
+        attack_ms=10.0,
+        release_ms=90.0,
+        target_lufs=-20.0,           # quiet by design: it says "turn me down"
+        ceiling_db=-8.0,             # this is what stops a consonant startling
+    ),
     "broadcast": Mastering(
         key="broadcast",
         label="Broadcast",
@@ -280,13 +326,49 @@ def loudness_lufs(x: np.ndarray, fs: int) -> float:
     return float(-0.691 + 10.0 * np.log10(np.mean(power[keep]) + EPS))
 
 
+_OVERSAMPLE = 4     # BS.1770's true-peak rate
+
+#: Samples oversampled at a time. Four-times oversampling a whole file costs
+#: eight bytes a sample for the result and as much again for whatever is
+#: computed from it, three times over in one master pass — measured, a
+#: ten-minute read peaked at 3.9 GB of resident memory, on a machine whose
+#: model already holds nine of the sixteen it has. In blocks the cost is fixed
+#: instead of proportional, and nothing is lost by it: both uses are local, a
+#: peak and a 2 ms look-ahead, so an overlap far longer than the resampler's
+#: own filter makes the blocked answer the same answer.
+_OVERSAMPLE_BLOCK = 1 << 21          # ~44 s at 48 kHz
+_OVERSAMPLE_OVERLAP = 1 << 12
+
+
+def _blocks(size: int) -> list[tuple[int, int, int, int]]:
+    """Walk `size` samples in overlapping blocks.
+
+    Each is (start, stop, read_from, read_to): the span this block is
+    responsible for, and the wider span to compute it from.
+    """
+    out = []
+    for start in range(0, max(size, 1), _OVERSAMPLE_BLOCK):
+        stop = min(size, start + _OVERSAMPLE_BLOCK)
+        out.append((
+            start, stop,
+            max(0, start - _OVERSAMPLE_OVERLAP),
+            min(size, stop + _OVERSAMPLE_OVERLAP),
+        ))
+    return out
+
+
 def true_peak_db(x: np.ndarray, fs: int) -> float:
     """Inter-sample peak in dBTP, via 4x oversampling as BS.1770 prescribes."""
     x = np.asarray(x, dtype="float64")
     if x.size == 0 or not np.any(x):
         return float("-inf")
-    peak = float(np.max(np.abs(signal.resample_poly(x, 4, 1)))) if x.size > 32 else float(np.max(np.abs(x)))
-    peak = max(peak, float(np.max(np.abs(x))))
+    peak = float(np.max(np.abs(x)))
+    if x.size > 32:
+        for _, _, read_from, read_to in _blocks(x.size):
+            piece = x[read_from:read_to]
+            if piece.size > 32:
+                peak = max(peak, float(np.max(np.abs(
+                    signal.resample_poly(piece, _OVERSAMPLE, 1)))))
     return 20.0 * np.log10(peak + EPS)
 
 
@@ -295,7 +377,9 @@ def true_peak_db(x: np.ndarray, fs: int) -> float:
 def _env_db(x: np.ndarray, fs: int, window_ms: float) -> np.ndarray:
     """Sliding-window RMS in dB."""
     win = max(1, int(window_ms * fs / 1000.0))
-    mean_square = uniform_filter1d(x.astype("float64") ** 2, size=win, mode="nearest")
+    # copy=False: by this point in the chain x is already float64, and on a
+    # ten-minute read a needless copy is a quarter of a gigabyte.
+    mean_square = uniform_filter1d(x.astype("float64", copy=False) ** 2, size=win, mode="nearest")
     return 10.0 * np.log10(mean_square + EPS)
 
 
@@ -407,9 +491,6 @@ def _deess(x: np.ndarray, fs: int, amount_db: float) -> np.ndarray:
     return x + band * (10.0 ** (gain_db / 20.0) - 1.0)
 
 
-_OVERSAMPLE = 4     # BS.1770's true-peak rate
-
-
 def _limit(x: np.ndarray, fs: int, ceiling_db: float) -> np.ndarray:
     """Look-ahead true-peak limiter, then a hard guard so nothing clips the WAV.
 
@@ -421,14 +502,20 @@ def _limit(x: np.ndarray, fs: int, ceiling_db: float) -> np.ndarray:
     ceiling = 10.0 ** (ceiling_db / 20.0)
     look = max(1, int(0.002 * fs))
 
+    env = maximum_filter1d(np.abs(x), size=2 * look + 1, mode="nearest")
     if x.size > 32:
-        upsampled = np.abs(signal.resample_poly(x, _OVERSAMPLE, 1))
-        env_up = maximum_filter1d(upsampled, size=2 * look * _OVERSAMPLE + 1, mode="nearest")
-        # Fold back to the base rate, keeping the worst case in each group.
-        env = env_up[: x.size * _OVERSAMPLE].reshape(-1, _OVERSAMPLE).max(axis=1)
-        env = np.maximum(env, maximum_filter1d(np.abs(x), size=2 * look + 1, mode="nearest"))
-    else:
-        env = maximum_filter1d(np.abs(x), size=2 * look + 1, mode="nearest")
+        for start, stop, read_from, read_to in _blocks(x.size):
+            piece = x[read_from:read_to]
+            if piece.size <= 32:
+                continue
+            upsampled = np.abs(signal.resample_poly(piece, _OVERSAMPLE, 1))
+            env_up = maximum_filter1d(
+                upsampled, size=2 * look * _OVERSAMPLE + 1, mode="nearest"
+            )
+            # Fold back to the base rate, keeping the worst case in each group.
+            folded = env_up[: piece.size * _OVERSAMPLE].reshape(-1, _OVERSAMPLE).max(axis=1)
+            here = folded[start - read_from : start - read_from + (stop - start)]
+            env[start:stop] = np.maximum(env[start:stop], here)
 
     needed = np.minimum(0.0, 20.0 * np.log10(ceiling / np.maximum(env, EPS)))
     gain_db = _shape_gain(needed, fs, attack_ms=1.0, release_ms=50.0)

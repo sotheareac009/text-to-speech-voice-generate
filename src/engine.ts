@@ -10,6 +10,9 @@ export interface Health {
   device: string;
   detail: string;
   model: string;
+  /** What this engine can do — "script", "join", "check" and so on. Empty from
+   *  an engine old enough not to report any, which is itself the answer. */
+  features: string[];
 }
 
 /** A generated clip, kept on disk by the engine and served over HTTP. */
@@ -36,6 +39,54 @@ export interface Clip {
   lufs: number | null;
   peakDb: number | null;
   gainDb: number;
+  /** For a scene of a script: how it came out against the rest of the film. */
+  check?: SceneCheck;
+  /** For a scene of a script: its heading, which was never spoken. */
+  title?: string;
+}
+
+/**
+ * What a scene came out as, measured rather than assumed.
+ *
+ * A nineteen-minute script is an hour and a half of the machine's time, and
+ * going through the result by ear afterwards to find the one sentence that did
+ * not come into line is not a reasonable thing to ask. So the engine measures
+ * every scene against what the film is held to and says which ones to look at.
+ */
+export interface SceneCheck {
+  /** Nothing was left off the voice or the pace. */
+  ok: boolean;
+  /** What to look at, or that there is nothing to look at. */
+  note: string;
+  /** Delivered loudness, and the figure the chosen mastering preset aims at.
+   *  Mastering brings every scene to the same target, so these should all
+   *  match — and the delivered figure sits a little under the target by
+   *  design, because the limiter takes the peaks off after the gain is set.
+   *  Shown together for that reason: -14.8 alone looks like a fault and is
+   *  the punchy preset working exactly as intended. */
+  lufs: number | null;
+  targetLufs: number | null;
+  preset: string;
+  /** This scene's pace and the film's, in seconds of speech per syllable. */
+  rate: number | null;
+  filmRate: number | null;
+  /** How far this scene's pace is off the film's, as a fraction. */
+  offPace: number;
+  chunks: number;
+  /** Sentences regenerated for voice drift, and sentences that drifted and
+   *  could not be: the re-roll budget is finite on purpose. */
+  rerolled: number;
+  drifted: number;
+  /** Sentences whose tempo was moved, and those needing more than the limit.
+   *  A clamped sentence still came in within the bar; it is not a fault. */
+  paced: number;
+  clamped: number;
+  /** Sentences the model got *wrong* rather than uneven — silence where a
+   *  line should be, or a line said twice. `redone` were generated again;
+   *  `misread` still look wrong, and mean the scene needs doing over. This is
+   *  the only count here that can make a scene unusable. */
+  redone: number;
+  misread: number;
 }
 
 // ─────────────────────────── commercial tuner ────────────────────────────
@@ -119,7 +170,10 @@ export async function getTuner(): Promise<TunerCatalog> {
 export async function getHealth(): Promise<Health> {
   const res = await fetch(`${BASE}/health`);
   if (!res.ok) throw new Error(`Health check failed (${res.status})`);
-  return res.json();
+  const data = (await res.json()) as Health;
+  // An engine too old to list its features reports none, rather than undefined
+  // that every caller then has to guard.
+  return { ...data, features: Array.isArray(data.features) ? data.features : [] };
 }
 
 /** What the engine did to a sample on the way in. */
@@ -252,6 +306,282 @@ export async function synthesize(
   };
 }
 
+/**
+ * A long read, while it is happening.
+ *
+ * Ten minutes of speech is around a hundred and thirty generations, which on
+ * this machine is half an hour of work. A request cannot carry that — the
+ * socket would be long dead — so the engine runs it as a job and this is what
+ * it says about it on the way.
+ */
+export interface LongProgress {
+  /** "speaking" is the long part. Then "voice" and "pace" even it out, and
+   *  "mastering" finishes it. */
+  phase:
+    | "starting"
+    | "speaking"
+    | "redo"
+    | "voice"
+    | "pace"
+    | "mastering"
+    | "done"
+    | "stopped"
+    | "error";
+  done: number;
+  total: number;
+  /** The words it is on, so the wait shows something real. */
+  saying: string;
+  elapsedSec: number;
+  /** Seconds left, measured from this read's own chunks — absent until it has
+   *  a couple behind it, because before that it would be a guess. */
+  etaSec?: number;
+  /** Which scene of a script it is on, and how many there are. 0 and 1 for a
+   *  plain passage. */
+  part: number;
+  parts: number;
+  partTitle: string;
+  /** The scenes already finished. A screenplay takes hours, so they arrive as
+   *  they are made rather than all at the end. */
+  clips: Clip[];
+}
+
+/** What a script will cost, before committing to it. */
+export interface LongPlan {
+  id: string;
+  chunks: number;
+  parts: number;
+  speechSec: number;
+  renderSec: number;
+  limitSec: number;
+}
+
+/** One scene handed to the engine. The title is shown and never spoken. */
+export interface ScenePart {
+  title: string;
+  text: string;
+}
+
+const clipFrom = (data: Record<string, unknown>): Clip => ({
+  id: String(data.id),
+  url: `${BASE}${String(data.url)}`,
+  path: String(data.path),
+  sampleRate: Number(data.sample_rate),
+  durationSec: Number(data.duration),
+  renderSec: Number(data.render_seconds),
+  device: String(data.device ?? ""),
+  style: String(data.style ?? ""),
+  instruction: String(data.instruction ?? ""),
+  mastering: String(data.mastering ?? ""),
+  lufs: data.lufs === null || data.lufs === undefined ? null : Number(data.lufs),
+  peakDb: data.peak_db === null || data.peak_db === undefined ? null : Number(data.peak_db),
+  gainDb: Number(data.gain_db ?? 0),
+  ...(data.title ? { title: String(data.title) } : {}),
+  ...(data.check ? { check: checkFrom(data.check as Record<string, unknown>) } : {}),
+});
+
+const number = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
+const checkFrom = (data: Record<string, unknown>): SceneCheck => ({
+  ok: Boolean(data.ok),
+  note: String(data.note ?? ""),
+  lufs: number(data.lufs),
+  targetLufs: number(data.target_lufs),
+  preset: String(data.preset ?? ""),
+  rate: number(data.rate),
+  filmRate: number(data.film_rate),
+  offPace: Number(data.off_pace ?? 0),
+  chunks: Number(data.chunks ?? 0),
+  rerolled: Number(data.rerolled ?? 0),
+  drifted: Number(data.drifted ?? 0),
+  paced: Number(data.paced ?? 0),
+  clamped: Number(data.clamped ?? 0),
+  redone: Number(data.redone ?? 0),
+  misread: Number(data.misread ?? 0),
+});
+
+/**
+ * Speak a long script in one read, reporting progress until it is done.
+ *
+ * The result is one continuous take on one rhythm, not a pile of clips to join
+ * afterwards: the engine holds the voice, the level and the pace across the
+ * whole thing and chooses every pause itself.
+ *
+ * `onProgress` is called about once a second. The returned promise settles when
+ * the read does; aborting the signal asks the engine to stop after the chunk it
+ * is on, and rejects.
+ */
+export async function synthesizeLong(
+  voice: string,
+  text: string,
+  tuning: Tuning | undefined,
+  onProgress: (progress: LongProgress, plan: LongPlan) => void,
+  signal?: AbortSignal,
+): Promise<Clip> {
+  const clips = await readWith({ text }, voice, tuning, onProgress, signal);
+  if (!clips.length) throw new Error("The read produced nothing.");
+  return clips[0];
+}
+
+/**
+ * Read a script scene by scene, one clip per scene.
+ *
+ * Scene titles are directions to whoever is making the film, not lines, so
+ * they are sent along to label the clips and are never spoken. Every scene is
+ * held to the same voice, level and pace, so fifteen clips are one performance
+ * rather than fifteen — and each is saved as it finishes, because a half-hour
+ * screenplay is a couple of hours of work and nobody should wait that long to
+ * hear the first scene.
+ */
+export async function synthesizeScript(
+  voice: string,
+  scenes: ScenePart[],
+  tuning: Tuning | undefined,
+  onProgress: (progress: LongProgress, plan: LongPlan) => void,
+  signal?: AbortSignal,
+  /** An earlier read to match. Pass this when re-reading one scene of a
+   *  script, or it will be levelled and paced against its own median and will
+   *  not match the scenes either side of it — measured, 32% adrift. */
+  holdFrom?: string,
+): Promise<Clip[]> {
+  return readWith(
+    { parts: JSON.stringify(scenes), holdFrom },
+    voice,
+    tuning,
+    onProgress,
+    signal,
+  );
+}
+
+async function readWith(
+  what: { text?: string; parts?: string; holdFrom?: string },
+  voice: string,
+  tuning: Tuning | undefined,
+  onProgress: (progress: LongProgress, plan: LongPlan) => void,
+  signal?: AbortSignal,
+): Promise<Clip[]> {
+  const form = new FormData();
+  if (what.text !== undefined) form.append("text", what.text);
+  if (what.parts !== undefined) form.append("parts", what.parts);
+  if (what.holdFrom) form.append("hold_from", what.holdFrom);
+  form.append("voice", voice);
+  if (tuning?.mastering) form.append("mastering", tuning.mastering);
+  if (tuning?.style) {
+    form.append("style", tuning.style);
+    form.append("energy", String(tuning.energy));
+    form.append("pace", tuning.pace);
+  }
+  const started = await fetch(`${BASE}/tts/long`, { method: "POST", body: form });
+  if (!started.ok) {
+    const said = await errorText(started);
+    // 404 means the engine has no such endpoint; 422 means it has an older
+    // version of it that wants different fields. Both mean the same thing in
+    // practice, and neither is something to debug from the message.
+    if (started.status === 404 || started.status === 422) {
+      throw new Error(
+        `This engine is running older code than the app (${said}). ` +
+          "Quit Voice Studio and open it again.",
+      );
+    }
+    throw new Error(said);
+  }
+  const begun = (await started.json()) as {
+    id: string;
+    chunks: number;
+    parts: number;
+    speech_seconds: number;
+    render_seconds: number;
+    limit_seconds: number;
+  };
+  const plan: LongPlan = {
+    id: begun.id,
+    chunks: begun.chunks,
+    parts: begun.parts ?? 1,
+    speechSec: begun.speech_seconds,
+    renderSec: begun.render_seconds,
+    limitSec: begun.limit_seconds,
+  };
+
+  const stop = () => {
+    // Best effort, and deliberately unawaited: the caller has already given up,
+    // and a failure to deliver the message changes nothing it can act on.
+    void fetch(`${BASE}/tts/long/${plan.id}/stop`, { method: "POST" }).catch(() => {});
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+
+  try {
+    for (;;) {
+      await new Promise((resume) => setTimeout(resume, 1000));
+      const res = await fetch(`${BASE}/tts/long/${plan.id}`);
+      if (!res.ok) throw new Error(await errorText(res));
+      const state = (await res.json()) as {
+        phase: LongProgress["phase"];
+        done: number;
+        total: number;
+        saying: string;
+        elapsed_seconds: number;
+        eta_seconds?: number;
+        part: number;
+        parts: number;
+        part_title: string;
+        error: string;
+        results: Record<string, unknown>[];
+      };
+      const clips = (state.results ?? []).map(clipFrom);
+      onProgress(
+        {
+          phase: state.phase,
+          done: state.done,
+          total: state.total,
+          saying: state.saying,
+          elapsedSec: state.elapsed_seconds,
+          etaSec: state.eta_seconds,
+          part: state.part ?? 0,
+          parts: state.parts ?? 1,
+          partTitle: state.part_title ?? "",
+          clips,
+        },
+        plan,
+      );
+
+      if (state.phase === "done") return clips;
+      if (state.phase === "error") throw new Error(state.error || "The read failed.");
+      if (state.phase === "stopped") {
+        // Stopping keeps the scenes already finished, so this is not a failure
+        // when there are any — the caller gets what was made.
+        if (clips.length) return clips;
+        throw new Error("Stopped.");
+      }
+    }
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/** Roughly how long this script is, in seconds of speech. The same figure the
+ *  engine uses — 15.7 characters a second, the median of 42 real reads on this
+ *  machine — so the app can size a script before sending it anywhere. */
+export function speechSeconds(text: string): number {
+  return text.trim().length / 15.7;
+}
+
+/**
+ * Put finished scenes together into one read.
+ *
+ * No model: these clips exist. It is seconds of work, which is the point — a
+ * script is read a scene at a time so that one bad scene costs two minutes
+ * instead of ninety, and this is what turns the scenes back into the thing you
+ * actually wanted, without re-reading any of them.
+ */
+export async function joinClips(ids: string[], pauseSec?: number): Promise<Clip> {
+  const form = new FormData();
+  form.append("clips", JSON.stringify(ids));
+  if (pauseSec !== undefined) form.append("pause", String(pauseSec));
+  const res = await fetch(`${BASE}/tts/join`, { method: "POST", body: form });
+  if (!res.ok) throw new Error(await errorText(res));
+  return clipFrom((await res.json()) as Record<string, unknown>);
+}
+
 /** Fetch a clip's bytes — used by the browser download fallback. */
 export async function fetchClip(clip: Clip): Promise<Blob> {
   const res = await fetch(clip.url);
@@ -299,9 +629,37 @@ export async function exportFor(clip: Clip, target: ShareTarget): Promise<Export
 
 async function errorText(res: Response): Promise<string> {
   try {
-    const data = await res.json();
-    return data.detail ?? `Request failed (${res.status})`;
+    const data = (await res.json()) as { detail?: unknown };
+    return detailText(data.detail) || `Request failed (${res.status})`;
   } catch {
     return `Request failed (${res.status})`;
   }
+}
+
+/**
+ * What the engine said went wrong.
+ *
+ * FastAPI puts a string in `detail` when the engine itself raised the problem,
+ * and an array of objects in it when the *request* was rejected before the
+ * engine saw it. Handing the second straight to `new Error()` renders it
+ * "[object Object]" — which is how a perfectly clear message ("text: Field
+ * required", the sign of an engine running older code than the window talking
+ * to it) came out as the least useful string in the language.
+ */
+function detailText(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((one) => {
+        const { msg, loc } = one as { msg?: string; loc?: unknown[] };
+        const field = Array.isArray(loc)
+          ? loc.filter((part) => part !== "body" && part !== "query").join(".")
+          : "";
+        return field ? `${field}: ${msg ?? "rejected"}` : (msg ?? "rejected");
+      })
+      .filter(Boolean)
+      .join("; ");
+  }
+  if (detail && typeof detail === "object") return JSON.stringify(detail);
+  return "";
 }
