@@ -79,6 +79,76 @@ _EN_WORDS = {
 #: "$20" reads as "20 dollars" in English — the opposite order to Khmer.
 _EN_CURRENCY = re.compile(r"\$\s*([0-9][0-9,.]*)")
 
+#: Written in capitals and genuinely said one letter at a time.
+#:
+#: Capitals are how a reader is told "these are initials", and the model obeys:
+#: a Khmer lesson that wrote `Comment YES ឬ NO មក។` came back saying *Y-E-S*
+#: and *N-O*, letter by letter, in the middle of a Khmer sentence. Nothing in
+#: this pipeline put those letters apart — the text reaches the model exactly
+#: as typed — so the only thing to change is the shape of the word.
+#:
+#: Which means the list below is the real decision: everything in it keeps its
+#: capitals and gets spelled, and every other capitalised word is handed over
+#: as an ordinary word instead. Only initialisms people actually say as letters
+#: belong here; an acronym said as a word (PAN, LAN, NASA) does not.
+_INITIALISMS = {
+    "TV", "API", "URL", "HTTP", "HTTPS", "HTML", "CSS", "JS", "SQL", "JSON",
+    "PDF", "USB", "GPS", "CPU", "GPU", "RAM", "SSD", "SMS", "DNS", "VPN",
+    "IP", "ID", "AI", "UI", "UX", "FAQ", "CEO", "CTO", "DIY", "PC", "OS",
+    "IT", "SIM", "ATM", "PIN", "LED", "USA", "UK", "EU", "AM", "PM", "QR",
+}
+
+#: A word has to have one of these to be a word rather than a run of initials.
+_VOWEL = re.compile(r"[AEIOUY]")
+
+#: Khmer abbreviations written with dots, and the words they stand for.
+#:
+#: `គ.ម` is how Khmer writes "km", and the model read a video's narration as
+#: just *គ* — the first letter and nothing after it. The dot is why: Khmer
+#: ends a sentence with ។, never with a full stop, so a full stop inside Khmer
+#: is always part of something, but the chunker counted it as a sentence end
+#: and cut `គ.ម` into `គ.` and `ម`. The first became the tail of one chunk and
+#: the second a chunk one character long.
+#:
+#: Expanding them here fixes both halves at once: the model is given the word
+#: a reader actually says, and the dot that caused the cut is gone before
+#: anything downstream sees it. Longest first, so `អ.ស.ប` is matched before
+#: the `ស.ប` inside it.
+#:
+#: Only abbreviations whose expansion is not in doubt belong here. Anything
+#: else — a company's initials, a local shorthand — is a line in
+#: `pronounce.json`, which is read after this and needs no code change.
+_KH_ABBREVIATIONS: dict[str, str] = {
+    "អ.ស.ប": "អង្គការសហប្រជាជាតិ",   # the United Nations
+    "គ.ម": "គីឡូម៉ែត្រ",                # kilometre
+    "ស.ម": "សង់ទីម៉ែត្រ",               # centimetre
+    "ម.ម": "មិល្លីម៉ែត្រ",               # millimetre
+    "គ.ក": "គីឡូក្រាម",                 # kilogram
+    "ព.ស": "ពុទ្ធសករាជ",                # Buddhist era
+    "គ.ស": "គ្រិស្តសករាជ",              # Christian era
+    "ឧ.": "ឧទាហរណ៍",                   # for example
+}
+
+#: Built once, longest key first, so a shorter abbreviation cannot eat the
+#: start of a longer one.
+_KH_ABBREVIATION_RE = re.compile(
+    "|".join(re.escape(k) for k in sorted(_KH_ABBREVIATIONS, key=len, reverse=True))
+)
+
+
+def _as_word(token: str) -> str:
+    """Capitals the model should read as a word, written as a word.
+
+    Left alone: anything in `_INITIALISMS`, anything with no vowel in it at
+    all (SMS, HTML — nobody says those as words), and anything that is not
+    entirely capitals, which covers every ordinary English word already.
+    """
+    if len(token) < 2 or not token.isupper() or not token.isalpha():
+        return token
+    if token in _INITIALISMS or not _VOWEL.search(token):
+        return token
+    return token.capitalize()
+
 
 def _below_hundred(n: int) -> str:
     if n < 10:
@@ -194,6 +264,10 @@ def normalize_khmer(text: str) -> str:
     # should be reading the words that will actually be spoken.
     text = expand_repeats(text)
 
+    # Dotted abbreviations, before anything counts a full stop as punctuation:
+    # គ.ម → គីឡូម៉ែត្រ. See `_KH_ABBREVIATIONS`.
+    text = _KH_ABBREVIATION_RE.sub(lambda m: _KH_ABBREVIATIONS[m.group(0)], text)
+
     # Units attached to a number: 50% → ហាសិបភាគរយ
     for symbol, word in UNITS.items():
         text = text.replace(symbol, word)
@@ -220,9 +294,22 @@ def normalize_english(text: str) -> str:
 
     def word_repl(match: re.Match) -> str:
         word = match.group(0)
+        whole = match.string
+        before = whole[match.start() - 1] if match.start() else ""
+        after = whole[match.end()] if match.end() < len(whole) else ""
+        then = whole[match.end() + 1] if match.end() + 1 < len(whole) else ""
+        # A single letter between dots is one letter of an initialism, not a
+        # word: "U.S.A." must not come out as "You.S.A.". A dot that ends the
+        # sentence instead ("I love u.") leaves the shorthand alone to work,
+        # which is why the character after the dot has to be a letter.
+        dotted = before == "." or (after == "." and then.isalpha())
+        if dotted:
+            return word
         spelled = _EN_WORDS.get(word.lower())
         if spelled is None:
-            return word
+            # Not shorthand, so the only question left is whether its capitals
+            # are telling the model to spell it out. See `_as_word`.
+            return _as_word(word)
         return spelled.capitalize() if word[0].isupper() else spelled
 
     return _tidy(re.sub(r"[A-Za-z0-9]+", word_repl, text))
@@ -261,3 +348,51 @@ if __name__ == "__main__":
         print()
     for n in [0, 5, 7, 10, 11, 12, 20, 26, 45, 99, 100, 111, 1000, 2026, 10000, 100000, 1000000]:
         print(f"{n:>9} -> {number_to_khmer(n)}")
+
+    # Capitals: a word, or initials? The model reads capitals as initials, so
+    # the ones that are words have to stop being written as capitals. These
+    # are checked rather than printed, because the only way to notice the
+    # failure in the output is to listen to a finished video.
+    said_as_words = [
+        ("Comment YES ឬ NO មក។", "Comment Yes ឬ No មក។"),
+        ("ចម្លើយគឺ YES។", "ចម្លើយគឺ Yes។"),
+        ("វាជា Network តូចមួយហៅថា PAN។", "វាជា Network តូចមួយហៅថា Pan។"),
+        ("PAN នៅជុំវិញខ្លួនអ្នក LAN នៅក្នុងផ្ទះ", "Pan នៅជុំវិញខ្លួនអ្នក Lan នៅក្នុងផ្ទះ"),
+    ]
+    said_as_letters = [
+        "ទូរស័ព្ទ Laptop និង Smart TV។",   # TV: initials, and people say them
+        "មើល API និង URL",                  # likewise
+        "ផ្ញើ SMS",                         # no vowel, so no word to say
+        "HTML និង CSS",
+        "Open the Laptop and press Start",  # ordinary English, already fine
+        "YouTube is a Network",
+    ]
+    for typed, spoken in said_as_words:
+        got = normalize_for_speech(typed)
+        assert got == spoken, f"{typed!r} -> {got!r}, wanted {spoken!r}"
+    for typed in said_as_letters:
+        got = normalize_for_speech(typed)
+        assert got == typed, f"{typed!r} should be untouched, got {got!r}"
+    assert _as_word("I") == "I" and _as_word("A") == "A"
+    assert normalize_for_speech("ចុច OK") == "ចុច Okay"
+    print(f"capitals: {len(said_as_words) + len(said_as_letters) + 3} checks pass")
+
+    # Khmer abbreviations written with dots. `គ.ម` is "km"; the model said
+    # only *គ*, because the dot was being read as the end of a sentence.
+    abbreviated = [
+        ("ចម្ងាយ 314 គ.ម", "ចម្ងាយ បីរយដប់បួន គីឡូម៉ែត្រ"),
+        ("ទម្ងន់ 10 គ.ក", "ទម្ងន់ ដប់ គីឡូក្រាម"),
+        ("កម្ពស់ 5 ស.ម និង 3 ម.ម", "កម្ពស់ ប្រាំ សង់ទីម៉ែត្រ និង បី មិល្លីម៉ែត្រ"),
+        ("ឆ្នាំ 2026 គ.ស", "ឆ្នាំ ពីរពាន់ម្ភៃប្រាំមួយ គ្រិស្តសករាជ"),
+        ("អ.ស.ប បានប្រកាស", "អង្គការសហប្រជាជាតិ បានប្រកាស"),
+    ]
+    for typed, spoken in abbreviated:
+        got = normalize_for_speech(typed)
+        assert got == spoken, f"{typed!r} -> {got!r}, wanted {spoken!r}"
+    # The longest match wins, or អ.ស.ប would be eaten by the ស.ប inside it.
+    assert "សង់ទីម៉ែត្រ" not in normalize_for_speech("អ.ស.ប")
+    # A letter inside an initialism is a letter, not shorthand for a word.
+    assert normalize_for_speech("U.S.A. is big") == "U.S.A. is big"
+    # But a full stop that ends the sentence leaves the shorthand working.
+    assert normalize_for_speech("I love u.") == "I love you."
+    print(f"abbreviations: {len(abbreviated) + 3} checks pass")

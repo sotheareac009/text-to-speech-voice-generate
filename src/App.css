@@ -1379,3 +1379,108 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   flex-wrap: wrap;
   gap: 0.6rem;
 }
+
+/* ── A batch of shorts ──────────────────────────────────────────────────── */
+
+/*
+ * One row per idea, and the same rows become the queue once it is running:
+ * what you typed is what you watch, in the order it will happen, instead of a
+ * box of text above a list that repeats it.
+ */
+.idea-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.idea-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+}
+.idea-n {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.idea-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.idea-main input {
+  width: 100%;
+}
+/* Where the idea has got to, and the title its script came back with. */
+.idea-note {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-style: normal;
+  padding-left: 2px;
+}
+.idea-row.done .idea-note {
+  color: var(--ok);
+}
+.idea-row.failed .idea-note {
+  color: var(--bad);
+}
+.idea-row.rendering .idea-note,
+.idea-row.writing .idea-note {
+  color: var(--accent);
+}
+.idea-x {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.idea-x:hover {
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+.idea-x:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.idea-x:disabled:hover {
+  color: var(--muted);
+  background: none;
+}
+/* The one being made, so a long batch has an obvious "you are here". */
+.idea-row.writing .idea-main input,
+.idea-row.rendering .idea-main input {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.batch-videos {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 14px;
+}
+.batch-video {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.batch-video video {
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  border-radius: var(--r-md);
+  background: #000;
+  border: 1px solid var(--border);
+}
+.batch-video strong {
+  font-size: 13px;
+  line-height: 1.3;
+}

@@ -1,0 +1,802 @@
+/**
+ * A list of ideas, a video each.
+ *
+ * The Shorts tab is three deliberate steps — write the script, draw the
+ * pictures, look at them, then render — because a picture that disappoints is
+ * cheap to fix before the voice has been spoken and expensive afterwards.
+ * That is right for a video you care about and wrong for ten of them: filling
+ * a week's posting schedule should not mean thirty approvals.
+ *
+ * So this is a tab of its own rather than a mode of that one. Nothing here
+ * shows you a script or a scene: the ideas go in, and finished videos come
+ * out, as many as there were ideas. Same engine, same settings, same quality
+ * — the only thing given up is the chance to redraw a frame, which is the
+ * whole reason to do it this way.
+ *
+ * The Shorts tab is deliberately not touched by any of this. The option lists
+ * and the two little helpers below are copies of the ones in Shorts.tsx for
+ * that reason; if a list changes there, change it here too.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { Block } from "./Block";
+import {
+  cancelJob,
+  eventsUrl,
+  filePath,
+  getShortsConfig,
+  MOST_IDEAS,
+  startBatch,
+  videoUrl,
+  type BatchResult,
+  type BatchStep,
+  type ShortsConfig,
+  type ShortVideo,
+} from "./shortsApi";
+
+const LENGTHS = [30, 45, 60, 90, 120, 180];
+const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"];
+const TONES = [
+  "Curious and punchy",
+  "Calm and documentary",
+  "Warm and friendly",
+  "Dramatic and cinematic",
+  "Funny and light",
+];
+const IMAGE_STYLES = [
+  { key: "cinematic documentary photography, warm light", label: "Documentary" },
+  { key: "cinematic film still, shallow depth of field, dramatic light", label: "Cinematic" },
+  { key: "anime illustration, vivid colours, detailed background", label: "Anime" },
+  { key: "3D render, soft studio light, octane", label: "3D" },
+  { key: "photorealistic photograph, natural light, 50mm", label: "Photo" },
+  { key: "minimal flat illustration, two colours, lots of negative space", label: "Minimal" },
+];
+const CAPTION_STYLES = [
+  { key: "pop", label: "Pop + highlight" },
+  { key: "minimal", label: "Minimal" },
+  { key: "boxed", label: "Boxed" },
+] as const;
+const READS = [
+  "narrative",
+  "funny",
+  "promo",
+  "friendly",
+  "premium",
+  "announcer",
+  "heartfelt",
+  "testimonial",
+];
+
+/** How a length reads to a person: seconds up to a minute, then minutes. */
+function lengthLabel(s: number): string {
+  if (s < 60) return `~${s} seconds`;
+  const m = s / 60;
+  return m % 1 === 0 ? `~${m} minute${m > 1 ? "s" : ""}` : `~${m.toFixed(1)} minutes`;
+}
+
+/** Scenes for a length — the same rule the engine uses. */
+function plannedScenes(seconds: number): number {
+  if (seconds <= 75) return Math.max(5, Math.min(14, Math.round(seconds / 4.5)));
+  return Math.max(14, Math.min(44, Math.round(seconds / 7)));
+}
+
+/** Roughly how long this Mac needs for one video, in minutes. */
+function effortMinutes(seconds: number, khmer: boolean): number {
+  const drawing = (plannedScenes(seconds) * 40) / 60;
+  const speaking = seconds / (khmer ? 60 : 75);
+  return Math.round((drawing + speaking + 0.4 + seconds / 180) * 10) / 10;
+}
+
+/** Minutes, said as hours once there are enough of them to matter. */
+function spell(minutes: number): string {
+  if (minutes < 90) return `${Math.round(minutes)} minutes`;
+  const hours = minutes / 60;
+  return `${hours.toFixed(hours < 10 ? 1 : 0)} hours`;
+}
+
+/**
+ * A setting that survives the app closing.
+ *
+ * The same keys the Shorts tab uses for the things that are preferences
+ * rather than decisions about one video — the voice, the read, the caption
+ * colours, the music level — so a batch sounds and looks like the shorts
+ * already made here. What a batch is *about* gets keys of its own, so
+ * choosing three minutes for a batch does not change the Shorts tab.
+ */
+function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const stored = localStorage.getItem(`shorts.${key}`);
+      return stored === null ? fallback : (JSON.parse(stored) as T);
+    } catch {
+      return fallback;
+    }
+  });
+  const keep = (next: T) => {
+    setValue(next);
+    try {
+      localStorage.setItem(`shorts.${key}`, JSON.stringify(next));
+    } catch {
+      /* a private window, or storage turned off: the setting just won't last */
+    }
+  };
+  return [value, keep];
+}
+
+/**
+ * The ideas, as typed: one per line.
+ *
+ * A pasted list keeps its bullets and numbers, and "1. " is not part of
+ * anybody's video idea, so they come off. Blank lines are how people space a
+ * list out, so they are not ideas either.
+ */
+export function ideasIn(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.replace(/^\s*(?:[-*•–]|\d+[.)])\s+/, "").trim())
+    .filter(Boolean);
+}
+
+/**
+ * Whatever was typed into the single box this tab used to have, as one idea
+ * per line, so an afternoon's thinking is not lost to a change of interface.
+ * Read once, when the module loads.
+ */
+const FROM_THE_OLD_BOX: string[] = (() => {
+  try {
+    const old = localStorage.getItem("shorts.batchIdeas");
+    const list = old ? ideasIn(JSON.parse(old) as string) : [];
+    return list.length ? list : [""];
+  } catch {
+    return [""];
+  }
+})();
+
+/** A row's own state: the engine's, plus the one it has before the engine starts. */
+type RowState = BatchStep["state"] | "queued";
+
+const STATE_LABEL: Record<RowState, string> = {
+  queued: "Waiting its turn",
+  writing: "Writing the script…",
+  rendering: "Rendering…",
+  done: "Done",
+  failed: "Did not come out",
+};
+
+export default function Batch() {
+  const [config, setConfig] = useState<ShortsConfig | null>(null);
+  const [offline, setOffline] = useState("");
+  const [error, setError] = useState("");
+
+  // One idea per row, in the order they will be made. An empty row is a row
+  // waiting to be typed into, not an idea, so there is always at least one.
+  const [ideas, setIdeas] = useKept<string[]>("batchIdeaList", FROM_THE_OLD_BOX);
+  const [seconds, setSeconds] = useKept("batchSeconds", 45);
+  const [tone, setTone] = useKept("batchTone", TONES[0]);
+  const [language, setLanguage] = useKept("batchLanguage", LANGUAGES[0]);
+
+  // Shared with the Shorts tab on purpose — see useKept above.
+  const [voice, setVoice] = useKept("voice", "female");
+  const [read, setRead] = useKept("read", "narrative");
+  const [pace, setPace] = useKept("pace", "natural");
+  const [speed, setSpeed] = useKept("speed", 1);
+  const [imageStyle, setImageStyle] = useKept("imageStyle", IMAGE_STYLES[0].key);
+  const [transition, setTransition] = useKept("transition", "dissolve");
+  const [transSeconds, setTransSeconds] = useKept("transSeconds", 0.4);
+  const [capOn, setCapOn] = useKept("capOn", true);
+  const [capStyle, setCapStyle] = useKept<"pop" | "minimal" | "boxed">("capStyle", "pop");
+  const [capPosition, setCapPosition] = useKept<"middle" | "bottom">("capPosition", "middle");
+  const [capUpper, setCapUpper] = useKept("capUpper", false);
+  const [capHighlight] = useKept("capHighlight", "#FCE401");
+  const [capText] = useKept("capText", "#FFFFFF");
+  const [musicOn, setMusicOn] = useKept("musicOn", true);
+  const [musicVolume, setMusicVolume] = useKept("musicLevel", 0.2);
+  /*
+   * The track chosen in the Shorts tab, used here too.
+   *
+   * Not a control of its own: picking a file is a thing you do once, and the
+   * generated bed it falls back to measured -61 dB in a finished video — not
+   * quiet, absent. A batch that silently dropped the real music would sound
+   * nothing like the shorts made beside it.
+   */
+  const [musicFile] = useKept<{ name: string; path: string } | null>("musicFile", null);
+
+  const [running, setRunning] = useState(false);
+  const [jobId, setJobId] = useState("");
+  const [lines, setLines] = useState<string[]>([]);
+  const [progress, setProgress] = useState(0);
+  const [rows, setRows] = useState<BatchStep[]>([]);
+  const [videos, setVideos] = useState<ShortVideo[]>([]);
+  const [failed, setFailed] = useState<BatchResult["failed"]>([]);
+  const logRef = useRef<HTMLPreElement>(null);
+  const streamRef = useRef<EventSource | null>(null);
+
+  // The rows that are actually ideas. The queue is built from these, so the
+  // row numbers on the page and the engine's own numbering are the same.
+  const ready = ideas.map((idea) => idea.trim()).filter(Boolean).slice(0, MOST_IDEAS);
+  const full = ideas.length >= MOST_IDEAS;
+  const khmer = language === "Khmer";
+  const each = effortMinutes(seconds, khmer);
+
+  useEffect(() => {
+    getShortsConfig()
+      .then(setConfig)
+      .catch((e: unknown) =>
+        setOffline(e instanceof Error ? e.message : "The shorts engine is not answering."),
+      );
+  }, []);
+
+  // A log that follows itself, and a stream that is closed when this tab goes
+  // away — a left-open EventSource keeps reconnecting to a finished job.
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [lines]);
+  useEffect(() => () => streamRef.current?.close(), []);
+
+  /** Put the cursor in a row the moment it appears. */
+  const rowRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const [focusAt, setFocusAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusAt === null) return;
+    rowRefs.current[focusAt]?.focus();
+    setFocusAt(null);
+  }, [focusAt]);
+
+  function addIdea(at = ideas.length) {
+    if (ideas.length >= MOST_IDEAS) return;
+    const next = [...ideas];
+    next.splice(at, 0, "");
+    setIdeas(next);
+    setFocusAt(at);
+  }
+
+  /** One row becomes several — a pasted list turning into its rows. */
+  function spreadIdeas(index: number, parts: string[]) {
+    const next = [...ideas];
+    next.splice(index, 1, ...(parts.length ? parts : [""]));
+    const kept = next.slice(0, MOST_IDEAS);
+    setIdeas(kept);
+    setFocusAt(Math.min(index + parts.length - 1, kept.length - 1));
+  }
+
+  function editIdea(index: number, value: string) {
+    if (value.includes("\n")) return spreadIdeas(index, ideasIn(value));
+    const next = [...ideas];
+    next[index] = value;
+    setIdeas(next);
+  }
+
+  function removeIdea(index: number) {
+    const next = ideas.filter((_, i) => i !== index);
+    setIdeas(next.length ? next : [""]);
+  }
+
+  const voices = config?.voice.voices ?? [];
+  const groups = [...new Set(voices.map((v) => v.group))];
+  const blocked = !config?.ffmpeg.ok || !config?.voice.ok || !config?.claude.ok;
+
+  async function onStart() {
+    if (!ready.length || running) return;
+    setError("");
+    setLines([]);
+    setProgress(0);
+    // The empty rows go now, so what is on the page is the queue: row three
+    // is the engine's third video, whatever was typed and deleted above it.
+    setIdeas(ready);
+    setRows([]);
+    setVideos([]);
+    setFailed([]);
+    setRunning(true);
+    try {
+      const { jobId: id } = await startBatch({
+        ideas: ready,
+        seconds,
+        tone,
+        language,
+        voice: { key: voice, style: read, energy: 3, pace, mastering: "broadcast", speed },
+        visuals: { style: imageStyle },
+        transition: { name: transition, seconds: transSeconds },
+        captions: {
+          on: capOn,
+          style: capStyle,
+          position: capPosition,
+          uppercase: capUpper,
+          colours: { highlight: capHighlight, text: capText },
+        },
+        music: { on: musicOn, volume: musicVolume, file: musicFile?.path },
+      });
+      setJobId(id);
+      const source = new EventSource(eventsUrl(id));
+      streamRef.current = source;
+      // The engine replays a job's whole log to anything that connects, so
+      // every connection — including a reconnection — starts the log again
+      // rather than appending a second copy of it.
+      source.addEventListener("open", () => setLines([]));
+      source.addEventListener("log", (e) => {
+        const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+        setLines((prev) => [...prev, data.line]);
+        setProgress(data.progress);
+      });
+      // The render sends a step for every picture it draws as well; only the
+      // batch's own steps say which idea is where, so the rest are ignored.
+      source.addEventListener("step", (e) => {
+        const data = JSON.parse((e as MessageEvent).data) as {
+          batch?: BatchStep;
+          video?: ShortVideo;
+        };
+        if (!data.batch) return;
+        const step = data.batch;
+        setRows((prev) => {
+          const next = [...prev];
+          next[step.index] = step;
+          return next;
+        });
+        if (data.video) {
+          const made = data.video;
+          setVideos((prev) => (prev.some((v) => v.file === made.file) ? prev : [...prev, made]));
+        }
+      });
+      source.addEventListener("done", (e) => {
+        const result = JSON.parse((e as MessageEvent).data) as BatchResult;
+        setVideos(result.videos ?? []);
+        setFailed(result.failed ?? []);
+        setProgress(1);
+        setRunning(false);
+        source.close();
+      });
+      source.addEventListener("error", (e) => {
+        const raw = (e as MessageEvent).data;
+        if (!raw) {
+          // No payload means the connection dropped, not the batch. A batch of
+          // ten is hours of rendering and a stream that long will blip;
+          // treating that as a failure would report a stop that never
+          // happened and abandon a job still running. EventSource reconnects
+          // by itself, the log is replayed, and the rows pick up again at the
+          // next idea the engine starts.
+          return;
+        }
+        setError((JSON.parse(raw) as { error: string }).error);
+        setRunning(false);
+        source.close();
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setRunning(false);
+    }
+  }
+
+  async function save(file: string) {
+    try {
+      if (isTauri()) await revealItemInDir(await filePath(file));
+      else {
+        const link = document.createElement("a");
+        link.href = videoUrl(file);
+        link.download = file;
+        link.click();
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <>
+      {offline && (
+        <Block title="The shorts engine is not running">
+          <p className="hint">
+            This tab needs the same engine the Shorts tab uses. Start it with{" "}
+            <code>npm run dev</code> in <code>shorts-studio</code>, then come back.
+          </p>
+          <p className="hint muted">{offline}</p>
+        </Block>
+      )}
+
+      {error && (
+        <Block title="That did not work">
+          <p className="hint">{error}</p>
+        </Block>
+      )}
+
+      <Block
+        title="Video ideas"
+        note={
+          running
+            ? "The queue. Each idea is written and rendered in turn — the one in progress is highlighted."
+            : "One idea, one video. Add as many as you like; they are written and rendered one at a time, in the order they are in here."
+        }
+        aside={
+          ready.length ? (
+            <span className="count">
+              {ready.length} idea{ready.length > 1 ? "s" : ""}
+            </span>
+          ) : undefined
+        }
+      >
+        <ol className="idea-list">
+          {ideas.map((idea, i) => {
+            const row = rows[i];
+            // Its state outlives the batch: a finished list still shows which
+            // ones came out and which did not, so there is something to act
+            // on rather than a log to re-read.
+            const state: RowState | null = row?.state ?? (running ? "queued" : null);
+            return (
+              <li key={i} className={`idea-row ${state ?? ""}`}>
+                <span className="idea-n">{i + 1}</span>
+                <span className="idea-main">
+                  <input
+                    ref={(el) => {
+                      rowRefs.current[i] = el;
+                    }}
+                    type="text"
+                    value={idea}
+                    disabled={running}
+                    placeholder={i === 0 ? "Three things tourists get wrong about Khmer coffee" : "Another idea…"}
+                    onChange={(e) => editIdea(i, e.target.value)}
+                    onPaste={(e) => {
+                      // A single-line input drops the newlines out of pasted
+                      // text before `change` ever sees it, so a pasted list
+                      // has to be caught here or it arrives as one long idea.
+                      const pasted = e.clipboardData.getData("text");
+                      if (!pasted.includes("\n")) return;
+                      const parts = ideasIn(pasted);
+                      if (parts.length < 2) return;
+                      e.preventDefault();
+                      // Into an empty row the list replaces it; into a row
+                      // with words in it the list follows them.
+                      spreadIdeas(i, idea.trim() ? [idea, ...parts] : parts);
+                    }}
+                    onKeyDown={(e) => {
+                      // Enter opens the next row, the way a list behaves.
+                      if (e.key === "Enter" && idea.trim()) {
+                        e.preventDefault();
+                        addIdea(i + 1);
+                      }
+                      // Backspace in an empty row removes it, as long as it
+                      // is not the only one left.
+                      if (e.key === "Backspace" && !idea && ideas.length > 1) {
+                        e.preventDefault();
+                        removeIdea(i);
+                        setFocusAt(Math.max(0, i - 1));
+                      }
+                    }}
+                  />
+                  {state && (
+                    <em className="idea-note">
+                      {state === "failed" && row?.why
+                        ? row.why
+                        : [
+                            STATE_LABEL[state],
+                            state === "rendering" && row?.scenes ? `${row.scenes} scenes` : "",
+                            row?.title,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                    </em>
+                  )}
+                </span>
+                {/* Not while it is running: removing row three mid-batch
+                    would renumber the queue under the engine's feet. */}
+                <button
+                  className="idea-x"
+                  title="Remove this idea"
+                  aria-label="Remove this idea"
+                  disabled={running}
+                  onClick={() => removeIdea(i)}
+                >
+                  ×
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+
+        {!running && (
+          <div className="setup-row">
+            <button className="btn ghost" onClick={() => addIdea()} disabled={full}>
+              + Add an idea
+            </button>
+            {full && <span className="hint muted" style={{ margin: 0 }}>That is the {MOST_IDEAS} a batch takes.</span>}
+          </div>
+        )}
+
+        <p className="hint muted">
+          {ready.length === 0 ? (
+            <>
+              Type an idea above, or paste a whole list into one row — it splits itself into a
+              row each, bullets and numbers removed. Up to {MOST_IDEAS}.
+            </>
+          ) : (
+            <>
+              {ready.length} video{ready.length > 1 ? "s" : ""} at {lengthLabel(seconds)} each —
+              about {plannedScenes(seconds)} pictures apiece, so roughly{" "}
+              <strong>{spell(each * ready.length)}</strong> of rendering on this Mac. Each one
+              lands in the Shorts library as it finishes, so you can start posting before the
+              last one is done.
+            </>
+          )}
+        </p>
+      </Block>
+
+      <Block
+        title="How they are made"
+        note="Every video in the batch is made with these — the same voice, read, pictures, captions and music the Shorts tab is set to, so a batch sounds like the shorts made beside it."
+      >
+        <div className="shorts-row" style={{ marginTop: 0 }}>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Length</span>
+            <span className="select-wrap">
+              <select value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
+                {LENGTHS.map((s) => (
+                  <option key={s} value={s}>
+                    {lengthLabel(s)}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field grow" style={{ marginTop: 0 }}>
+            <span>Tone</span>
+            <span className="select-wrap">
+              <select value={tone} onChange={(e) => setTone(e.target.value)}>
+                {TONES.map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Language</span>
+            <span className="select-wrap">
+              <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                {LANGUAGES.map((l) => (
+                  <option key={l}>{l}</option>
+                ))}
+              </select>
+            </span>
+          </label>
+        </div>
+
+        <div className="shorts-row">
+          <label className="field grow" style={{ marginTop: 0 }}>
+            <span>Voice</span>
+            <span className="select-wrap">
+              <select value={voice} onChange={(e) => setVoice(e.target.value)}>
+                {groups.map((group) => (
+                  <optgroup key={group} label={group}>
+                    {voices
+                      .filter((v) => v.group === group)
+                      .map((v) => (
+                        <option key={v.key} value={v.key}>
+                          {v.label}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Read</span>
+            <span className="select-wrap">
+              <select value={read} onChange={(e) => setRead(e.target.value)}>
+                <option value="">Undirected</option>
+                {READS.map((r) => (
+                  <option key={r}>{r}</option>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Pace</span>
+            <span className="select-wrap">
+              <select value={pace} onChange={(e) => setPace(e.target.value)}>
+                {["natural", "slow", "brisk"].map((p) => (
+                  <option key={p}>{p}</option>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Speed</span>
+            <span className="select-wrap">
+              <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+                {[0.9, 1, 1.1, 1.2].map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </select>
+            </span>
+          </label>
+        </div>
+
+        <div className="shorts-row">
+          <label className="field grow" style={{ marginTop: 0 }}>
+            <span>Pictures</span>
+            <span className="select-wrap">
+              <select value={imageStyle} onChange={(e) => setImageStyle(e.target.value)}>
+                {IMAGE_STYLES.map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Captions</span>
+            <span className="select-wrap">
+              <select
+                value={capOn ? capStyle : "off"}
+                onChange={(e) => {
+                  if (e.target.value === "off") setCapOn(false);
+                  else {
+                    setCapOn(true);
+                    setCapStyle(e.target.value as "pop" | "minimal" | "boxed");
+                  }
+                }}
+              >
+                <option value="off">None</option>
+                {CAPTION_STYLES.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Where</span>
+            <span className="select-wrap">
+              <select
+                value={capPosition}
+                disabled={!capOn}
+                onChange={(e) => setCapPosition(e.target.value as "middle" | "bottom")}
+              >
+                <option value="middle">Middle</option>
+                <option value="bottom">Bottom</option>
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Music</span>
+            <span className="select-wrap">
+              <select
+                title={musicFile ? `${musicFile.name}, from the Shorts tab` : "A bed generated from the script's mood"}
+                value={musicOn ? String(musicVolume) : "off"}
+                onChange={(e) => {
+                  if (e.target.value === "off") setMusicOn(false);
+                  else {
+                    setMusicOn(true);
+                    setMusicVolume(Number(e.target.value));
+                  }
+                }}
+              >
+                <option value="off">None</option>
+                <option value="0.1">Quiet</option>
+                <option value="0.2">Normal</option>
+                <option value="0.35">Loud</option>
+              </select>
+            </span>
+          </label>
+        </div>
+
+        <div className="shorts-row">
+          <label className="switch" style={{ marginTop: 0 }}>
+            <input
+              type="checkbox"
+              checked={capUpper}
+              disabled={!capOn}
+              onChange={(e) => setCapUpper(e.target.checked)}
+            />
+            <span>Captions in capitals</span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>Between scenes</span>
+            <span className="select-wrap">
+              <select value={transition} onChange={(e) => setTransition(e.target.value)}>
+                <option value="cut">Cut</option>
+                <option value="dissolve">Dissolve</option>
+                <option value="black">Dip to black</option>
+                <option value="flash">Flash</option>
+                <option value="zoomin">Zoom in</option>
+                <option value="slide">Slide up</option>
+              </select>
+            </span>
+          </label>
+          <label className="field" style={{ marginTop: 0 }}>
+            <span>How long</span>
+            <span className="select-wrap">
+              <select
+                value={transSeconds}
+                disabled={transition === "cut"}
+                onChange={(e) => setTransSeconds(Number(e.target.value))}
+              >
+                <option value={0.25}>Quick</option>
+                <option value={0.4}>Normal</option>
+                <option value={0.7}>Slow</option>
+              </select>
+            </span>
+          </label>
+        </div>
+      </Block>
+
+      <Block
+        title="Make them"
+        note="One video at a time, in order. An idea that fails is reported and the rest carry on — closing this tab does not stop the engine, but coming back shows the log from the beginning."
+      >
+        <div className="setup-row" style={{ marginTop: 0 }}>
+          <button
+            className="btn primary"
+            onClick={onStart}
+            disabled={!ready.length || running || blocked || !!offline}
+          >
+            {running
+              ? "Making them…"
+              : `Write & render ${ready.length || ""} video${ready.length === 1 ? "" : "s"}`}
+          </button>
+          {running && jobId && (
+            <button
+              className="stop"
+              title="Stop the batch"
+              aria-label="Stop the batch"
+              onClick={async () => {
+                await cancelJob(jobId);
+                setRunning(false);
+                setLines((prev) => [...prev, "Stopped. The videos already finished are kept."]);
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" />
+              </svg>
+            </button>
+          )}
+          {(running || progress > 0) && (
+            <div className="progress">
+              <i style={{ width: `${Math.round(progress * 100)}%` }} />
+            </div>
+          )}
+        </div>
+
+        {lines.length > 0 && (
+          <pre className="setup-log" ref={logRef}>
+            {lines.join("\n")}
+          </pre>
+        )}
+
+        {failed.length > 0 && (
+          <p className="hint">
+            {failed.length} idea{failed.length > 1 ? "s" : ""} did not come out. They are listed
+            in the queue with the reason — paste one into the Shorts tab to see it fail slowly,
+            or just try the batch again.
+          </p>
+        )}
+      </Block>
+
+      {videos.length > 0 && (
+        <Block
+          title="The videos"
+          note="Each one is in the Shorts library too, with its script, pictures and spoken lines beside it."
+          aside={<span className="count">{videos.length} made</span>}
+        >
+          <div className="batch-videos">
+            {videos.map((video) => (
+              <div className="batch-video" key={video.file}>
+                <video src={videoUrl(video.file)} controls playsInline preload="metadata" />
+                <strong>{video.title}</strong>
+                <span className="hint muted" style={{ margin: 0 }}>
+                  {video.seconds.toFixed(0)}s · {(video.bytes / 1e6).toFixed(1)} MB
+                </span>
+                <button className="btn ghost tiny" onClick={() => save(video.file)}>
+                  {isTauri() ? "Show in Finder" : "Download MP4"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </Block>
+      )}
+    </>
+  );
+}

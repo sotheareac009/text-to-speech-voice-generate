@@ -67,8 +67,59 @@ from rhythm import (
     tighten,
 )
 
-# Khmer sentence enders (khan, bariyoosan) plus the Latin ones.
-_SENTENCE_END = re.compile(r"(?<=[។៕!?\.])\s*")
+# Khmer sentence enders (khan, bariyoosan) plus the Latin ones that are never
+# anything else. The full stop is not among them — see `_ends_a_sentence`.
+_HARD_END = "។៕!?"
+
+#: Written with a full stop, and not the end of a sentence.
+#:
+#: Short enough to be worth listing: everything else is caught by the rules in
+#: `_ends_a_sentence` without naming it.
+_ABBREVIATIONS = frozenset(
+    "dr mr mrs ms prof st jr sr vs etc eg ie no fig approx inc ltd co al".split()
+)
+
+
+def _ends_a_sentence(text: str, dot: int) -> bool:
+    """Whether the full stop at `dot` is the end of a sentence.
+
+    A full stop used to be treated as one wherever it appeared, and that cut
+    words in half. `គ.ម` — how Khmer writes "km" — became `គ.` and `ម`, so a
+    narration said only *គ*. Khmer never ends a sentence with a full stop
+    anyway; it uses ។. So the stop has to earn it:
+
+    - something other than a space directly after it means it is inside a
+      token, not between two sentences: `គ.ម`, `3.5`, `v1.2`, `U.S.A.`;
+    - one character before it is an initial or a one-letter abbreviation
+      (`ឧ.`, `A. Sok`), never a word;
+    - and a known abbreviation before it is a title, not a sentence.
+    """
+    after = text[dot + 1 :]
+    if after and not after[0].isspace():
+        return False
+    start = dot
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    word = text[start:dot].strip(".").lower()
+    if len(word) <= 1:
+        return False
+    # A dot still inside the word makes it an initialism, not a sentence:
+    # the last stop of "U.S.A." looks exactly like the end of one.
+    if "." in word:
+        return False
+    return word not in _ABBREVIATIONS
+
+
+def _sentences(paragraph: str) -> list[str]:
+    """One paragraph cut into sentences, each keeping the mark it ends with."""
+    out: list[str] = []
+    start = 0
+    for i, ch in enumerate(paragraph):
+        if ch in _HARD_END or (ch == "." and _ends_a_sentence(paragraph, i)):
+            out.append(paragraph[start : i + 1])
+            start = i + 1
+    out.append(paragraph[start:])
+    return [piece.strip() for piece in out if piece.strip()]
 # Safe places to break a sentence that is still too long.
 _SOFT_BREAK = re.compile(r"(?<=[,，;:៖])\s*")
 #: A line break is a paragraph break. In a text box a newline exists only
@@ -275,7 +326,7 @@ def split_marked(
     paragraphs = [p for p in _PARAGRAPH.split(text) if p.strip()]
     for number, paragraph in enumerate(paragraphs):
         here: list[tuple[str, str]] = []
-        for sentence in (s.strip() for s in _SENTENCE_END.split(paragraph)):
+        for sentence in _sentences(paragraph):
             if not sentence:
                 continue
             if len(sentence) <= sentence_max_chars:
@@ -858,3 +909,29 @@ if __name__ == "__main__":
     )
     for i, c in enumerate(split_text(demo), 1):
         print(f"{i}. ({len(c):3d} chars) {c}")
+
+    # A full stop is a sentence end only when it really is one. It used to be
+    # counted as one everywhere, which cut `គ.ម` into `គ.` and `ម` and left a
+    # narration saying only *គ*.
+    whole = [
+        "ចម្ងាយ បីរយដប់បួន គីឡូម៉ែត្រ",   # expanded upstream: nothing to cut
+        "ទម្ងន់ ដប់ គ.ជ",                 # an abbreviation nobody listed
+        "ចម្ងាយ បីចុចប្រាំ គីឡូម៉ែត្រ",     # a decimal, already words
+        "លោក Dr. Sok មកដល់",
+        "U.S.A. is a country",
+        "Version 1.2 is out",
+    ]
+    for one in whole:
+        got = _sentences(one)
+        assert got == [one], f"{one!r} was cut into {got!r}"
+    cut = [
+        ("ចម្ងាយ ដប់ គីឡូម៉ែត្រ។ វាយូរណាស់។", 2),
+        ("This is good. And this is next.", 2),
+        ("Really? Yes! Of course.", 3),
+    ]
+    for one, pieces in cut:
+        got = _sentences(one)
+        assert len(got) == pieces, f"{one!r} became {got!r}"
+    # The mark the sentence ends with is kept, because the pause depends on it.
+    assert _sentences("ល្អ។ មិនល្អ។") == ["ល្អ។", "មិនល្អ។"]
+    print(f"sentences: {len(whole) + len(cut) + 1} checks pass")
