@@ -53,9 +53,20 @@ struct Layout {
     marker: PathBuf,
 }
 
+/// Where a virtualenv keeps its interpreter.
+///
+/// `venv/bin/python` everywhere except Windows, which uses
+/// `venv\Scripts\python.exe`. Named once because getting it wrong does not
+/// fail at build time — it fails as "engine not installed" on a machine that
+/// has just installed it perfectly well.
+#[cfg(windows)]
+const VENV_PYTHON: (&str, &str) = ("Scripts", "python.exe");
+#[cfg(not(windows))]
+const VENV_PYTHON: (&str, &str) = ("bin", "python");
+
 impl Layout {
     fn python(&self) -> PathBuf {
-        self.venv.join("bin").join("python")
+        self.venv.join(VENV_PYTHON.0).join(VENV_PYTHON.1)
     }
     fn requirements(&self) -> PathBuf {
         self.src.join("requirements.txt")
@@ -106,7 +117,7 @@ fn layout(app: &AppHandle) -> Layout {
     let venv = [".venv-voxcpm", ".venv"]
         .iter()
         .map(|name| src.join(name))
-        .find(|dir| dir.join("bin").join("python").exists())
+        .find(|dir| dir.join(VENV_PYTHON.0).join(VENV_PYTHON.1).exists())
         .unwrap_or_else(|| engine.join("venv"));
 
     #[cfg(not(debug_assertions))]
@@ -133,6 +144,47 @@ fn layout(app: &AppHandle) -> Layout {
 /// An app launched from Finder inherits a bare PATH, so a Homebrew
 /// `python3.11` is invisible to a plain `Command::new("python3")`. Probe the
 /// real install locations by absolute path instead.
+#[cfg(windows)]
+fn candidate_pythons() -> Vec<PathBuf> {
+    // Windows has no standard interpreter path, so the real install locations
+    // are built from the environment rather than guessed. PATH is tried too:
+    // unlike a macOS app launched from Finder, a Windows app does inherit a
+    // usable PATH, so `python` on it is normally the right answer.
+    let mut out = Vec::new();
+    let dirs = |version: &str| {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let nodot = version.replace('.', "");
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            // Where the python.org installer puts a per-user install, which is
+            // its default and so the common case.
+            dirs.push(
+                PathBuf::from(&local)
+                    .join("Programs")
+                    .join("Python")
+                    .join(format!("Python{nodot}")),
+            );
+        }
+        for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Ok(root) = std::env::var(key) {
+                dirs.push(PathBuf::from(root).join(format!("Python{nodot}")));
+            }
+        }
+        dirs.push(PathBuf::from(format!("C:\\Python{nodot}")));
+        dirs
+    };
+    // 3.11 first because that is what this engine is tested on; torch publishes
+    // Windows wheels for 3.10 through 3.13.
+    for version in ["3.11", "3.12", "3.13", "3.10"] {
+        for dir in dirs(version) {
+            out.push(dir.join("python.exe"));
+        }
+    }
+    out.push(PathBuf::from("python.exe"));
+    out.push(PathBuf::from("python3.exe"));
+    out
+}
+
+#[cfg(not(windows))]
 fn candidate_pythons() -> Vec<PathBuf> {
     let mut out = Vec::new();
     // 3.11 first because that is what this engine is tested on; torch publishes

@@ -528,7 +528,10 @@ export default function Explainer() {
                   <option key={n} value={n}>
                     {lengthLabel(n)}
                     {chosen && n === chosen.seconds ? " — usual" : ""}
-                    {chosen && n > 90 && chosen.max > 100 ? " — long" : ""}
+                    {/* What this marks is the render, not the style: three
+                        minutes is the teaching style working as designed and
+                        still ten thousand frames to draw. */}
+                    {chosen && n > 90 && chosen.max > 100 ? " — a long render" : ""}
                   </option>
                 ))}
               </select>
@@ -742,6 +745,15 @@ export default function Explainer() {
                       {line.seconds !== undefined && (
                         <span className="hint muted" style={{ margin: 0 }}>
                           {line.seconds.toFixed(1)}s
+                        </span>
+                      )}
+                      {/* The engine checked this line against the rest of the
+                          narration and is still unhappy with it. Said here, in
+                          its own words, beside the take you can play — the
+                          alternative is finding it by listening to twenty. */}
+                      {line.note && (
+                        <span className="hint" style={{ margin: 0, color: "var(--bad)" }}>
+                          {line.note}
                         </span>
                       )}
                     </>

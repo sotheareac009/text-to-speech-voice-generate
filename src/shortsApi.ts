@@ -128,6 +128,36 @@ export const writeScript = (idea: string, seconds: number, tone: string, languag
 
 export const startRender = (request: unknown) => post<{ jobId: string }>("/api/render", request);
 
+/* ── A list of ideas, a video each ─────────────────────────────────────── */
+
+/**
+ * Where one idea of a batch has got to.
+ *
+ * Sent as the engine works through the list, so the page can show a row per
+ * idea rather than only a log. The scripts themselves are deliberately not
+ * sent: the whole point of a batch is not having to read them.
+ */
+export interface BatchStep {
+  index: number;
+  total: number;
+  idea: string;
+  state: "writing" | "rendering" | "done" | "failed";
+  title?: string;
+  scenes?: number;
+  why?: string;
+}
+
+export interface BatchResult {
+  videos: ShortVideo[];
+  failed: { idea: string; why: string }[];
+}
+
+/** The most ideas one batch will take — the engine holds to the same number. */
+export const MOST_IDEAS = 20;
+
+export const startBatch = (request: unknown) =>
+  post<{ jobId: string; ideas: number }>("/api/batch", request);
+
 /* ── Scene pictures, made before the video ─────────────────────────────── */
 
 export interface SceneShot {
@@ -564,6 +594,12 @@ export interface NarrationLine {
   take?: string;
   /** How long that take runs. */
   seconds?: number;
+  /**
+   * What the engine still says is wrong with this take, in plain words —
+   * present only when something is. A line with one is worth listening to
+   * and, usually, worth marking for another take.
+   */
+  note?: string;
 }
 
 /** The narration a voiced explainer was made from. */
