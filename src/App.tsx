@@ -54,6 +54,30 @@ import "./App.css";
  * of this panel told everyone to run it. */
 const ON_WINDOWS = navigator.userAgent.includes("Windows");
 
+/**
+ * Whether the machine looks like it has a network, kept current as it changes.
+ *
+ * Everything in the setup card is downloaded — the libraries now, the voice
+ * model the first time it speaks — so starting it offline can only fail, and
+ * it fails slowly and with a pip traceback. navigator.onLine is a hint rather
+ * than proof: it can say yes on a network that cannot reach the internet. It
+ * is trusted only in the direction it is reliable, which is saying no.
+ */
+function useOnline() {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", down);
+    };
+  }, []);
+  return online;
+}
+
 /** A built-in voice key from the engine's catalog, or "upload" to clone. */
 type VoiceMode = string;
 const UPLOAD = "upload";
@@ -2374,10 +2398,15 @@ function SetupCard({
   const ready = !!list && list.environmentReady && list.packages.every((p) => p.installed);
   const remaining = list ? list.packages.filter((p) => !p.installed).length : 0;
   const working = busy !== null;
+  const online = useOnline();
   // A host Python is only needed to build the virtualenv. Once that exists,
   // pip runs from inside it, so a missing host Python must not disable the
   // library rows — only the row that would create the environment.
-  const blocked = !!list && !list.environmentReady && !list.python;
+  //
+  // Being offline blocks the opposite set: pip cannot fetch anything, but
+  // `python -m venv` is local and works fine, so the environment row stays
+  // usable and the person can have that much ready before they reconnect.
+  const blocked = (!!list && !list.environmentReady && !list.python) || !online;
 
   return (
     <Block
@@ -2386,7 +2415,7 @@ function SetupCard({
         "These are the libraries the engine runs on. They are installed here rather than " +
         "shipped inside the app because together they come to about 420 MB to download and " +
         "roughly 2 GB on disk. Install them one at a time, or all at once. You need " +
-        "Python 3.10–3.13 and around 10 GB free."
+        "Python 3.10–3.13, an internet connection, and around 10 GB free."
       }
     >
       {!list ? (
@@ -2417,6 +2446,20 @@ function SetupCard({
                   <p className="mono">…or the installer from python.org/downloads</p>
                 </>
               )}
+            </div>
+          )}
+
+          {online ? null : (
+            <div className="alert">
+              <p>
+                <strong>No internet connection.</strong> These libraries are downloaded, not
+                shipped inside the app, so the Install buttons stay greyed out until you are
+                back online. Nothing already installed is affected.
+              </p>
+              <p>
+                Reconnect and this message clears by itself — there is no need to restart
+                Voice Studio.
+              </p>
             </div>
           )}
 
@@ -2476,7 +2519,8 @@ function SetupCard({
             <>
               <p className="note" style={{ marginTop: 16 }}>
                 <strong>All libraries installed — the engine is ready.</strong> The first time
-                it speaks it downloads the voice model itself, about 5 GB, once.
+                it speaks it downloads the voice model itself, about 5 GB, once — so keep
+                the internet connected for that first go too.
               </p>
               <div className="setup-row">
                 <button className="btn primary" onClick={onStart} disabled={starting}>
