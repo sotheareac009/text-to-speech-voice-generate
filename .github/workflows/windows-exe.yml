@@ -28,6 +28,15 @@ jobs:
     name: Build Windows installer
     runs-on: windows-latest
 
+    # Windows Python writes stdout in the machine's legacy code page — cp1252
+    # on an English runner — which has no Khmer in it. Every self-test below
+    # prints Khmer, so without this the prints raise UnicodeEncodeError and
+    # fail a step whose assertions all passed. UTF-8 mode also makes open()
+    # default to UTF-8, so nothing here depends on the runner's locale.
+    env:
+      PYTHONUTF8: 1
+      PYTHONIOENCODING: utf-8
+
     steps:
       - uses: actions/checkout@v4
 

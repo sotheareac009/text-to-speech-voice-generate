@@ -327,6 +327,18 @@ def normalize_for_speech(text: str) -> str:
 
 
 if __name__ == "__main__":
+    # Everything below prints Khmer. Windows Python encodes stdout in the
+    # machine's legacy code page — cp1252 on an English install, which has no
+    # Khmer in it — so ask for UTF-8 before the first print rather than let a
+    # passing self-test die on the way to reporting itself.
+    import sys
+
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
     samples = [
         "លោក ប៉េង ពោធិ៍នា រដ្ឋមន្រ្តីក្រសួងសាធារណការ និងដឹកជញ្ជូន ព្រឹកថ្ងៃទី12 ខែឧសភា "
         "ឆ្នាំ2026  បានអញ្ជើញជាអធិបតីក្នុងមហាសន្និបាតភាគហ៊ុនិកលើកទី១១ របស់កំពង់ផែស្វយ័តភ្នំពេញ។",

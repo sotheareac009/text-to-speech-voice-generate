@@ -878,6 +878,15 @@ fn spawn_engine(app: &AppHandle) -> Option<Child> {
         // bundle is unsigned, but it would invalidate the seal on a signed and
         // notarised build, where macOS verifies it on launch.
         .env("PYTHONPYCACHEPREFIX", layout.data.join("pycache"))
+        // The scripts the engine speaks are Khmer, and on Windows Python
+        // encodes stdout and opens text files in the machine's legacy code
+        // page — cp1252 on an English install, which has no Khmer in it. A log
+        // line or a traceback carrying a Khmer path would then raise
+        // UnicodeEncodeError inside the engine rather than printing. UTF-8 mode
+        // settles both; it is the default on macOS already, so setting it here
+        // changes nothing there.
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .env_remove("PYTHONHOME")
         .env_remove("PYTHONPATH")
         .env_remove("VIRTUAL_ENV")

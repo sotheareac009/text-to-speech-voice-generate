@@ -334,6 +334,18 @@ def repeat_status() -> dict:
 
 
 if __name__ == "__main__":
+    # Everything below prints Khmer. Windows Python encodes stdout in the
+    # machine's legacy code page — cp1252 on an English install, which has no
+    # Khmer in it — so ask for UTF-8 before the first print rather than let a
+    # passing self-test die on the way to reporting itself.
+    import sys
+
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
     # (written form, the word a Khmer reader repeats)
     cases = [
         ("ធំៗ", "ធំ"), ("តូចៗ", "តូច"), ("ល្អៗ", "ល្អ"), ("ច្រើនៗ", "ច្រើន"),

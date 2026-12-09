@@ -55,6 +55,15 @@ class _UnbreakableStream:
     def write(self, data):
         try:
             return self._stream.write(data)
+        except UnicodeEncodeError:
+            # Only reachable if the console cannot be switched to UTF-8 below.
+            # Drop the characters it cannot take rather than the whole line.
+            try:
+                coding = getattr(self._stream, "encoding", None) or "ascii"
+                self._stream.write(data.encode(coding, "replace").decode(coding))
+            except (OSError, ValueError, UnicodeError):
+                pass
+            return len(data) if data else 0
         except (OSError, ValueError):
             return len(data) if data else 0
 
@@ -71,6 +80,16 @@ class _UnbreakableStream:
     def __getattr__(self, name):          # isatty, fileno, encoding, …
         return getattr(self._stream, name)
 
+
+# The scripts here are Khmer, and on Windows Python encodes stdout in the
+# machine's legacy code page — cp1252 on an English install, which has no Khmer
+# in it, so printing a Khmer path or script would raise. The app sets
+# PYTHONUTF8=1 when it starts the engine; this covers running it by hand.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass  # not a reconfigurable text stream (redirected, or already wrapped)
 
 # Before the third-party imports, so uvicorn and transformers capture these.
 sys.stdout = _UnbreakableStream(sys.stdout)
