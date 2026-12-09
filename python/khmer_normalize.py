@@ -340,8 +340,12 @@ if __name__ == "__main__":
             pass
 
     samples = [
-        "លោក ប៉េង ពោធិ៍នា រដ្ឋមន្រ្តីក្រសួងសាធារណការ និងដឹកជញ្ជូន ព្រឹកថ្ងៃទី12 ខែឧសភា "
-        "ឆ្នាំ2026  បានអញ្ជើញជាអធិបតីក្នុងមហាសន្និបាតភាគហ៊ុនិកលើកទី១១ របស់កំពង់ផែស្វយ័តភ្នំពេញ។",
+        # Invented on purpose: these samples are printed, and a self-test log
+        # is not the place for real copy. What it has to keep is the shape —
+        # a day and a year in Latin digits, the double space, an ordinal in
+        # Khmer digits, and a long Khmer run around them.
+        "កម្មវិធីបណ្តុះបណ្តាលជំនាញកុំព្យូទ័រ នឹងចាប់ផ្តើមនៅព្រឹកថ្ងៃទី12 ខែឧសភា "
+        "ឆ្នាំ2026  ហើយនេះជាការបើកវគ្គសិក្សាលើកទី១១ សម្រាប់សិស្សនៅសាលាក្នុងស្រុក។",
         "ថ្ងៃទី1 ខែមករា ឆ្នាំ2000",
         "តម្លៃ 1,250 ដុល្លារ និង 50% នៃចំណូល",
     ]
