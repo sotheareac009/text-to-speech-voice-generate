@@ -886,6 +886,79 @@ fn install_environment(app: AppHandle) -> Result<(), String> {
     })
 }
 
+/// Install Python itself, so nobody has to leave the app to get one.
+///
+/// Windows goes through winget, which ships with Windows 10 1809 and later:
+/// no download or checksum logic here, and the package comes from Microsoft's
+/// catalog rather than anything this app chose. User scope so it needs no
+/// administrator. macOS goes through Homebrew when it is there, because a
+/// machine with Homebrew is a machine where that is the right answer.
+///
+/// Neither needs a restart afterwards: user-scope winget puts Python in
+/// LOCALAPPDATA\Programs\Python and installs the py launcher, and the search
+/// looks in both by absolute path rather than relying on PATH — which a
+/// running process would not see change anyway.
+#[cfg(windows)]
+fn do_install_python(app: &AppHandle) -> Result<(), String> {
+    if !has_tool("winget") {
+        return Err("This machine has no winget, so Voice Studio cannot install Python for \
+             you. Get the Python 3.11 installer from python.org/downloads instead, and tick \
+             \"Add python.exe to PATH\" on its first screen."
+            .into());
+    }
+    let mut command = Command::new("winget");
+    command.args([
+        "install",
+        "--id",
+        "Python.Python.3.11",
+        "--exact",
+        "--source",
+        "winget",
+        "--scope",
+        "user",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+        "--disable-interactivity",
+    ]);
+    run_step(app, "Installing Python 3.11", &mut command)
+}
+
+#[cfg(not(windows))]
+fn do_install_python(app: &AppHandle) -> Result<(), String> {
+    // By absolute path, for the same reason candidate_pythons probes them: an
+    // app launched from Finder inherits a bare PATH, so Command::new("brew")
+    // would find nothing and this would look broken rather than unavailable.
+    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .ok_or(
+            "This machine has no Homebrew, so Voice Studio cannot install Python for you. \
+             Get the Python 3.11 installer from python.org/downloads instead.",
+        )?;
+    let mut command = Command::new(brew);
+    command.args(["install", "python@3.11"]);
+    run_step(app, "Installing Python 3.11", &mut command)
+}
+
+/// Whether a program can be run at all. `--version` rather than a PATH walk,
+/// so a shim that exists but does not work counts as absent.
+#[cfg(windows)]
+fn has_tool(name: &str) -> bool {
+    Command::new(name)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Install Python itself.
+#[tauri::command]
+fn install_python(app: AppHandle) -> Result<(), String> {
+    begin_install(&app, "python".into(), |handle| do_install_python(&handle))
+}
+
 /// Install a single library from the engine's requirements.
 #[tauri::command]
 fn install_package(app: AppHandle, requirement: String) -> Result<(), String> {
@@ -1270,6 +1343,7 @@ pub fn run() {
             set_engine_mode,
             install_engine,
             install_environment,
+            install_python,
             install_package,
             start_engine,
             save_audio,

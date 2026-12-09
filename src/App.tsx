@@ -29,6 +29,7 @@ import {
   getEngineState,
   getEnginePackages,
   installEngine,
+  installPython,
   installEnvironment,
   installPackage,
   getEngineOptions,
@@ -2435,30 +2436,28 @@ function SetupCard({
                     use.
                   </strong>{" "}
                   It needs 3.10 to 3.13 — the voice model's libraries have no build for
-                  anything newer yet. Install 3.11 alongside what you have; they do not
-                  conflict. Then quit and reopen Voice Studio.
+                  anything newer yet.
                 </p>
               ) : (
                 <p>
-                  <strong>No usable Python found.</strong> Install Python 3.11, then quit and
-                  reopen Voice Studio. The buttons below stay greyed out until it is there.
+                  <strong>No usable Python found.</strong> The engine runs on Python 3.11.
                 </p>
               )}
-              {ON_WINDOWS ? (
-                <>
-                  <p>
-                    Use the <strong>3.11</strong> installer from python.org/downloads — not
-                    the big download button on the front page, which always offers the newest
-                    release. Tick <strong>Add python.exe to PATH</strong> on its first screen.
-                  </p>
-                  <p className="mono">…or: winget install Python.Python.3.11</p>
-                </>
-              ) : (
-                <>
-                  <p className="mono">brew install python@3.11</p>
-                  <p className="mono">…or the installer from python.org/downloads</p>
-                </>
-              )}
+              <p>
+                Use <strong>Install</strong> on the Python row below and Voice Studio will
+                fetch it {ON_WINDOWS ? "through winget" : "through Homebrew"} — nothing to
+                download by hand, no administrator, and no restart afterwards.
+                {list.pythonRejected.length > 0
+                  ? " It goes alongside the one you have; they do not conflict."
+                  : ""}
+              </p>
+              <p className="hint muted">
+                If that does not work on this machine, the installer from
+                python.org/downloads does the same job — pick the <strong>3.11</strong>
+                release rather than the front page's download button, which always offers the
+                newest.
+                {ON_WINDOWS ? " Tick “Add python.exe to PATH” on its first screen." : ""}
+              </p>
             </div>
           )}
 
@@ -2477,6 +2476,33 @@ function SetupCard({
           )}
 
           <ol className="pkglist">
+            {list.environmentReady ? null : (
+              <li className={list.python ? "pkg done" : "pkg"}>
+                <span className="pkg-mark">
+                  {list.python ? "✓" : busy === "python" ? "…" : ""}
+                </span>
+                <div className="pkg-body">
+                  <strong>Python 3.11</strong>
+                  <span className="pkg-note">
+                    What the engine runs on. Installed through this machine's own package
+                    manager, for you only, so it needs no administrator and does not disturb
+                    any Python already here.
+                  </span>
+                </div>
+                {list.python ? (
+                  <span className="pkg-state">found</span>
+                ) : (
+                  <button
+                    className="btn ghost tiny"
+                    disabled={working || !online}
+                    onClick={() => run("python", installPython)}
+                  >
+                    {busy === "python" ? "Installing…" : "Install"}
+                  </button>
+                )}
+              </li>
+            )}
+
             <li className={list.environmentReady ? "pkg done" : "pkg"}>
               <span className="pkg-mark">
                 {list.environmentReady ? "✓" : busy === "environment" ? "…" : ""}

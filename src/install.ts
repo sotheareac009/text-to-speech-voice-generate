@@ -70,6 +70,15 @@ export async function installEnvironment(): Promise<void> {
   await invoke("install_environment");
 }
 
+/**
+ * Install Python itself, through the machine's own package manager — winget on
+ * Windows, Homebrew on macOS. Rejects with what to do by hand when there is
+ * neither.
+ */
+export async function installPython(): Promise<void> {
+  await invoke("install_python");
+}
+
 /** How the engine should run, and what this machine can manage. */
 export interface EngineOptions {
   /** "auto" | "cpu" | "gpu-unlimited". */
