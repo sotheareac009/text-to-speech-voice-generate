@@ -2428,15 +2428,28 @@ function SetupCard({
             </p>
           ) : (
             <div className="alert">
-              <p>
-                <strong>No usable Python found.</strong> Install Python 3.11, then quit and
-                reopen Voice Studio. The buttons below stay greyed out until it is there.
-              </p>
+              {list.pythonRejected.length > 0 ? (
+                <p>
+                  <strong>
+                    Found Python {list.pythonRejected.join(" and ")}, which the engine cannot
+                    use.
+                  </strong>{" "}
+                  It needs 3.10 to 3.13 — the voice model's libraries have no build for
+                  anything newer yet. Install 3.11 alongside what you have; they do not
+                  conflict. Then quit and reopen Voice Studio.
+                </p>
+              ) : (
+                <p>
+                  <strong>No usable Python found.</strong> Install Python 3.11, then quit and
+                  reopen Voice Studio. The buttons below stay greyed out until it is there.
+                </p>
+              )}
               {ON_WINDOWS ? (
                 <>
                   <p>
-                    Use the installer from python.org/downloads, and tick{" "}
-                    <strong>Add python.exe to PATH</strong> on its first screen.
+                    Use the <strong>3.11</strong> installer from python.org/downloads — not
+                    the big download button on the front page, which always offers the newest
+                    release. Tick <strong>Add python.exe to PATH</strong> on its first screen.
                   </p>
                   <p className="mono">…or: winget install Python.Python.3.11</p>
                 </>

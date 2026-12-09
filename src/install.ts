@@ -24,6 +24,8 @@ export interface EngineState {
   /** Host interpreter that would build the venv — null if none was found. */
   python: string | null;
   pythonVersion: string | null;
+  /** Pythons that ran but are the wrong version. */
+  pythonRejected: string[];
   /** Where the engine is (or would be) installed. */
   venv: string;
   /** Where generated audio and designed voices are kept. */
@@ -53,6 +55,8 @@ export interface EnginePackages {
   environmentReady: boolean;
   python: string | null;
   pythonVersion: string | null;
+  /** Pythons that ran but are the wrong version. */
+  pythonRejected: string[];
   packages: Package[];
 }
 

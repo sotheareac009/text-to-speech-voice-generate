@@ -144,8 +144,16 @@ fn layout(app: &AppHandle) -> Layout {
 /// An app launched from Finder inherits a bare PATH, so a Homebrew
 /// `python3.11` is invisible to a plain `Command::new("python3")`. Probe the
 /// real install locations by absolute path instead.
+/// A way to invoke an interpreter: the program, plus any arguments that have
+/// to come first. Windows needs the second half for `py -3.11`.
+type Candidate = (PathBuf, Vec<String>);
+
+fn plain(path: impl Into<PathBuf>) -> Candidate {
+    (path.into(), Vec::new())
+}
+
 #[cfg(windows)]
-fn candidate_pythons() -> Vec<PathBuf> {
+fn candidate_pythons() -> Vec<Candidate> {
     // Windows has no standard interpreter path, so the real install locations
     // are built from the environment rather than guessed. PATH is tried too:
     // unlike a macOS app launched from Finder, a Windows app does inherit a
@@ -176,46 +184,65 @@ fn candidate_pythons() -> Vec<PathBuf> {
     // Windows wheels for 3.10 through 3.13.
     for version in ["3.11", "3.12", "3.13", "3.10"] {
         for dir in dirs(version) {
-            out.push(dir.join("python.exe"));
+            out.push(plain(dir.join("python.exe")));
         }
+        // The py launcher. The python.org installer always puts this in
+        // C:\Windows whether or not "Add python.exe to PATH" was ticked, and
+        // it knows where every installed version lives — including ones in
+        // directories nothing above would think to look in. It is the one
+        // reliable way to find Python on Windows, and the first version of
+        // this port did not use it.
+        out.push((PathBuf::from("py.exe"), vec![format!("-{version}")]));
     }
-    out.push(PathBuf::from("python.exe"));
-    out.push(PathBuf::from("python3.exe"));
+    out.push(plain("python.exe"));
+    out.push(plain("python3.exe"));
     out
 }
 
 #[cfg(not(windows))]
-fn candidate_pythons() -> Vec<PathBuf> {
+fn candidate_pythons() -> Vec<Candidate> {
     let mut out = Vec::new();
     // 3.11 first because that is what this engine is tested on; torch publishes
     // macOS wheels for 3.10 through 3.13.
     for version in ["3.11", "3.12", "3.13", "3.10"] {
-        out.push(PathBuf::from(format!("/opt/homebrew/bin/python{version}")));
-        out.push(PathBuf::from(format!("/usr/local/bin/python{version}")));
-        out.push(PathBuf::from(format!(
+        out.push(plain(format!("/opt/homebrew/bin/python{version}")));
+        out.push(plain(format!("/usr/local/bin/python{version}")));
+        out.push(plain(format!(
             "/Library/Frameworks/Python.framework/Versions/{version}/bin/python{version}"
         )));
-        out.push(PathBuf::from(format!("python{version}"))); // whatever PATH has
+        out.push(plain(format!("python{version}"))); // whatever PATH has
     }
-    out.push(PathBuf::from("/opt/homebrew/bin/python3"));
-    out.push(PathBuf::from("/usr/local/bin/python3"));
-    out.push(PathBuf::from("python3"));
+    out.push(plain("/opt/homebrew/bin/python3"));
+    out.push(plain("/usr/local/bin/python3"));
+    out.push(plain("python3"));
     // /usr/bin/python3 is a Command Line Tools stub: running it when the tools
     // are absent pops a system dialog, so only consider it when they're there.
     if Path::new("/Library/Developer/CommandLineTools/usr/bin/python3").exists() {
-        out.push(PathBuf::from("/usr/bin/python3"));
+        out.push(plain("/usr/bin/python3"));
     }
     out
 }
 
-/// The first candidate that runs and is new enough, with its version.
-fn find_python() -> Option<(PathBuf, String)> {
-    for path in candidate_pythons() {
+/// What a scan for an interpreter turned up.
+struct PythonScan {
+    /// The first candidate that ran and was new enough.
+    usable: Option<(PathBuf, Vec<String>, String)>,
+    /// Versions that ran fine but sit outside 3.10-3.13, newest first. Without
+    /// these the setup card could only say "no Python found" to somebody who
+    /// had just installed one — which is what python.org's front page gives
+    /// you, since that is always the newest release.
+    rejected: Vec<String>,
+}
+
+fn scan_pythons() -> PythonScan {
+    let mut rejected: Vec<String> = Vec::new();
+    for (path, lead) in candidate_pythons() {
         // A bare name has to go through PATH; an absolute path we can pre-check.
         if path.is_absolute() && !path.exists() {
             continue;
         }
         let Ok(out) = Command::new(&path)
+            .args(&lead)
             .args(["-c", "import sys;print('%d.%d.%d' % sys.version_info[:3])"])
             .env_remove("PYTHONHOME")
             .env_remove("PYTHONPATH")
@@ -231,11 +258,26 @@ fn find_python() -> Option<(PathBuf, String)> {
         let mut parts = version.split('.');
         let major = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
         let minor = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
-        if major == 3 && (10..=13).contains(&minor) {
-            return Some((path, version));
+        if major != 3 || version.is_empty() {
+            continue;
+        }
+        if (10..=13).contains(&minor) {
+            return PythonScan {
+                usable: Some((path, lead, version)),
+                rejected,
+            };
+        }
+        // Ran, is Python 3, wrong minor. Worth telling the person about.
+        if !rejected.contains(&version) {
+            rejected.push(version);
         }
     }
-    None
+    rejected.sort();
+    rejected.reverse();
+    PythonScan {
+        usable: None,
+        rejected,
+    }
 }
 
 // ─────────────────────────── how it runs ─────────────────────────────────
@@ -352,6 +394,8 @@ struct EngineState {
     /// Host interpreter that would build the venv, if one was found.
     python: Option<String>,
     python_version: Option<String>,
+    /// Pythons that ran but are the wrong version, so the card can say so.
+    python_rejected: Vec<String>,
     venv: String,
     data: String,
 }
@@ -368,16 +412,25 @@ fn engine_already_up() -> bool {
 #[tauri::command]
 fn engine_state(app: AppHandle, installing: State<Installing>) -> EngineState {
     let layout = layout(&app);
-    let found = if layout.installed() { None } else { find_python() };
+    let scan = if layout.installed() {
+        PythonScan {
+            usable: None,
+            rejected: Vec::new(),
+        }
+    } else {
+        scan_pythons()
+    };
     EngineState {
         installed: layout.installed(),
         running: engine_already_up(),
         installing: *installing.0.lock().unwrap(),
         stale: layout.stale(),
-        python: found
+        python: scan
+            .usable
             .as_ref()
-            .map(|(path, _)| path.to_string_lossy().into_owned()),
-        python_version: found.as_ref().map(|(_, version)| version.clone()),
+            .map(|(path, _, _)| path.to_string_lossy().into_owned()),
+        python_version: scan.usable.as_ref().map(|(_, _, v)| v.clone()),
+        python_rejected: scan.rejected,
         venv: layout.venv.to_string_lossy().into_owned(),
         data: layout.data.to_string_lossy().into_owned(),
     }
@@ -417,6 +470,8 @@ struct EnginePackages {
     /// The host interpreter that would build it, when it does not exist yet.
     python: Option<String>,
     python_version: Option<String>,
+    /// Pythons that ran but are the wrong version, so the card can say so.
+    python_rejected: Vec<String>,
     packages: Vec<Package>,
 }
 
@@ -498,14 +553,23 @@ fn engine_packages(app: AppHandle) -> Result<EnginePackages, String> {
     } else {
         std::collections::HashSet::new()
     };
-    let host = if ready { None } else { find_python() };
+    let scan = if ready {
+        PythonScan {
+            usable: None,
+            rejected: Vec::new(),
+        }
+    } else {
+        scan_pythons()
+    };
 
     Ok(EnginePackages {
         environment_ready: ready,
-        python: host
+        python: scan
+            .usable
             .as_ref()
-            .map(|(path, _)| path.to_string_lossy().into_owned()),
-        python_version: host.as_ref().map(|(_, version)| version.clone()),
+            .map(|(path, _, _)| path.to_string_lossy().into_owned()),
+        python_version: scan.usable.as_ref().map(|(_, _, v)| v.clone()),
+        python_rejected: scan.rejected,
         packages: parse_requirements(&text)
             .into_iter()
             .map(|(requirement, note)| {
@@ -658,17 +722,26 @@ fn ensure_environment(app: &AppHandle, layout: &Layout) -> Result<(), String> {
     const HOW_TO_GET_PYTHON: &str = "No Python 3.10-3.13 found. Install Python 3.11 \
          (brew install python@3.11, or python.org/downloads) and try again.";
 
-    let (python, version) = find_python().ok_or_else(|| HOW_TO_GET_PYTHON.to_owned())?;
+    let scan = scan_pythons();
+    let (python, lead, version) = scan.usable.ok_or_else(|| {
+        if scan.rejected.is_empty() {
+            HOW_TO_GET_PYTHON.to_owned()
+        } else {
+            format!(
+                "Found Python {}, which this engine cannot use — it needs 3.10 to 3.13. {}",
+                scan.rejected.join(" and "),
+                HOW_TO_GET_PYTHON
+            )
+        }
+    })?;
     say(app, &format!("Using Python {version} at {}", python.display()));
-    run_step(
-        app,
-        "Creating the engine environment",
-        Command::new(&python)
-            .arg("-m")
-            .arg("venv")
-            .arg("--clear")
-            .arg(&layout.venv),
-    )?;
+    let mut venv = Command::new(&python);
+    venv.args(&lead)
+        .arg("-m")
+        .arg("venv")
+        .arg("--clear")
+        .arg(&layout.venv);
+    run_step(app, "Creating the engine environment", &mut venv)?;
     run_step(
         app,
         "Updating pip",
