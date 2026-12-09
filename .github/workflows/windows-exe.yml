@@ -1,0 +1,105 @@
+# Build the Windows installer from a real Windows runner.
+#
+# Tauri links against the host platform's WebView and toolchain, so the bundle
+# is made on Windows rather than cross-compiled from the Mac this app is
+# developed on. Run it manually, then download the `voice-studio-windows`
+# artifact and install the .exe from it.
+#
+# What this installer does *not* contain is the engine. Voice Studio speaks
+# with VoxCPM2 — a 2-billion-parameter model loaded in float32, about 9 GB —
+# on top of torch, which is another 2.5 GB. Putting those in an installer
+# would make it unshippable, so the app does on Windows what it already does
+# on macOS: it finds a Python on the machine, builds its own virtualenv from
+# python/requirements.txt, and fetches the model on first use. The installer
+# stays small and the first run is long.
+
+name: Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      cuda:
+        description: "Install the CUDA build of torch (NVIDIA GPUs). Off = CPU-only."
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Build Windows installer
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      - run: npm ci
+
+      # The Python the app will look for at runtime. Installing it here does
+      # not put it in the bundle — it is here so the checks below run against
+      # the same interpreter version the engine is tested on.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The engine is Python, and nothing in the Rust build would notice if it
+      # were broken. These are the same self-tests the macOS side runs.
+      - name: Check the engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --quiet --upgrade pip
+          # Only what the self-tests import — not torch, not voxcpm. A full
+          # install is several gigabytes and proves nothing extra here.
+          # librosa is needed because longform.py imports consistency.py,
+          # which measures pitch and timbre with it.
+          python -m pip install --quiet "numpy" "soundfile" "scipy" "librosa"
+          python python/khmer_normalize.py
+          python python/khmer_repeat.py
+          python python/longform.py
+
+      - name: Check the app
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      # The CUDA wheel is not on PyPI's default index, so asking for it is a
+      # change to requirements.txt rather than a build flag. Written here so
+      # the installer carries the choice the person made when they ran this.
+      - name: Ask for the CUDA build of torch
+        if: ${{ inputs.cuda }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $req = "python/requirements.txt"
+          $cuda = @(
+            "",
+            "# Added by the Windows EXE workflow: the CUDA build of torch.",
+            "# PyPI's default torch for Windows is CPU-only, which runs this",
+            "# model several times slower than an NVIDIA GPU does.",
+            "--extra-index-url https://download.pytorch.org/whl/cu124",
+            "torch",
+            "torchaudio"
+          )
+          Add-Content -Path $req -Value $cuda
+          Get-Content $req | Select-Object -Last 8
+
+      - name: Build Windows installer
+        run: npm run build:windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-studio-windows
+          path: |
+            src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.msi
+          if-no-files-found: error

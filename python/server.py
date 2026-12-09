@@ -180,12 +180,18 @@ def _devices_to_try() -> list[str]:
     such ceiling, so it is a fallback rather than a failure: slower, but it
     runs. A machine with more memory never reaches the fallback.
     """
-    if DEVICE in {"cpu", "mps"}:
+    if DEVICE in {"cpu", "mps", "cuda"}:
         return [DEVICE]
     try:
         import torch
         if torch.backends.mps.is_available():
             return ["mps", "cpu"]
+        # Windows and Linux: the same argument with a different accelerator.
+        # Without this the engine runs on the CPU on every machine that is not
+        # a Mac, which works and is slow enough to look broken — a minute of
+        # narration is minutes of waiting rather than seconds.
+        if torch.cuda.is_available():
+            return ["cuda", "cpu"]
     except Exception:  # noqa: BLE001
         pass
     return ["cpu"]
@@ -199,6 +205,8 @@ def _release_memory() -> None:
         gc.collect()
         if torch.backends.mps.is_available():
             torch.mps.empty_cache()
+        elif torch.cuda.is_available():
+            torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001
         pass
 
