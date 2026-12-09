@@ -50,6 +50,10 @@ import Dub from "./Dub";
 import Images from "./Images";
 import "./App.css";
 
+/** Which Python advice to give. Windows has no brew, and the first version
+ * of this panel told everyone to run it. */
+const ON_WINDOWS = navigator.userAgent.includes("Windows");
+
 /** A built-in voice key from the engine's catalog, or "upload" to clone. */
 type VoiceMode = string;
 const UPLOAD = "upload";
@@ -2397,10 +2401,22 @@ function SetupCard({
             <div className="alert">
               <p>
                 <strong>No usable Python found.</strong> Install Python 3.11, then quit and
-                reopen Voice Studio.
+                reopen Voice Studio. The buttons below stay greyed out until it is there.
               </p>
-              <p className="mono">brew install python@3.11</p>
-              <p className="mono">…or the installer from python.org/downloads</p>
+              {ON_WINDOWS ? (
+                <>
+                  <p>
+                    Use the installer from python.org/downloads, and tick{" "}
+                    <strong>Add python.exe to PATH</strong> on its first screen.
+                  </p>
+                  <p className="mono">…or: winget install Python.Python.3.11</p>
+                </>
+              ) : (
+                <>
+                  <p className="mono">brew install python@3.11</p>
+                  <p className="mono">…or the installer from python.org/downloads</p>
+                </>
+              )}
             </div>
           )}
 

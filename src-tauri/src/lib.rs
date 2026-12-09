@@ -647,11 +647,18 @@ fn ensure_environment(app: &AppHandle, layout: &Layout) -> Result<(), String> {
 
     // A venv without an interpreter is a failed or interrupted install, so
     // --clear is safe here: there is nothing usable to throw away.
-    let (python, version) = find_python().ok_or_else(|| {
-        "No Python 3.10-3.13 found. Install Python 3.11 (brew install python@3.11, \
-         or python.org/downloads) and try again."
-            .to_owned()
-    })?;
+    // Platform-specific on purpose: the first version of this told everyone to
+    // run brew, which does not exist on Windows.
+    #[cfg(windows)]
+    const HOW_TO_GET_PYTHON: &str = "No Python 3.10-3.13 found. Install Python 3.11 \
+         from python.org/downloads and tick \"Add python.exe to PATH\" in the first \
+         screen of the installer, or run `winget install Python.Python.3.11`. Then \
+         restart Voice Studio and try again.";
+    #[cfg(not(windows))]
+    const HOW_TO_GET_PYTHON: &str = "No Python 3.10-3.13 found. Install Python 3.11 \
+         (brew install python@3.11, or python.org/downloads) and try again.";
+
+    let (python, version) = find_python().ok_or_else(|| HOW_TO_GET_PYTHON.to_owned())?;
     say(app, &format!("Using Python {version} at {}", python.display()));
     run_step(
         app,
