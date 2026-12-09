@@ -37,6 +37,10 @@ jobs:
       PYTHONUTF8: 1
       PYTHONIOENCODING: utf-8
 
+    # To attach the installer to a release below.
+    permissions:
+      contents: write
+
     steps:
       - uses: actions/checkout@v4
 
@@ -105,10 +109,68 @@ jobs:
       - name: Build Windows installer
         run: npm run build:windows
 
+      # A run artifact expires, needs a GitHub login to download, and is
+      # charged against the account's Actions storage — which is why build #2
+      # finalised an upload and then served nothing. A release asset has none
+      # of those limits: it is a plain link that works in any browser.
+      # gh is already on the runner, so this needs no third-party action.
+      - name: Publish the installer as a release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bundle = "src-tauri/target/release/bundle"
+          if (-not (Test-Path $bundle)) { throw "Tauri produced no bundle directory at $bundle" }
+
+          # Say what was built, so a future run never has to be guessed at.
+          Write-Host "--- everything under $bundle ---"
+          Get-ChildItem -Path $bundle -Recurse -File |
+            ForEach-Object { Write-Host ("  {0}  ({1:N1} MB)" -f $_.FullName, ($_.Length / 1MB)) }
+
+          $paths = @(
+            Get-ChildItem -Path $bundle -Recurse -File |
+              Where-Object { @(".exe", ".msi") -contains $_.Extension } |
+              ForEach-Object { $_.FullName }
+          )
+          if ($paths.Count -eq 0) { throw "No .exe or .msi was produced." }
+
+          $tag = "windows-build-${{ github.run_number }}.${{ github.run_attempt }}"
+          # Built as an array rather than a here-string: a here-string's body
+          # must sit at column 0, which would end this YAML block scalar.
+          $notes = @(
+            'Voice Studio for Windows.',
+            '',
+            'Built from commit ${{ github.sha }}.',
+            '',
+            '**Before you install:** the installer does not contain the engine. On',
+            'first launch the app looks for a Python on the machine, builds its own',
+            'virtualenv and downloads the VoxCPM2 model - around 11 GB in total, so',
+            'allow plenty of time and about 15 GB of free space.',
+            '',
+            '1. Install **Python 3.11** from python.org first, with *Add python.exe',
+            '   to PATH* ticked. Without a Python it can find, the app starts but',
+            '   never gets a voice.',
+            '2. Run the installer. It is unsigned, so Windows SmartScreen will warn',
+            '   you: *More info*, then *Run anyway*.',
+            '3. The first launch is long. Later ones are not.'
+          ) -join [Environment]::NewLine
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8
+
+          gh release create $tag $paths `
+            --title "Voice Studio for Windows (build ${{ github.run_number }})" `
+            --notes-file $notesFile
+          Write-Host "Download it from: $(gh release view $tag --json url --jq .url)"
+
+      # Kept as a second copy for anyone already signed in to GitHub.
       - uses: actions/upload-artifact@v4
         with:
           name: voice-studio-windows
           path: |
             src-tauri/target/release/bundle/**/*.exe
             src-tauri/target/release/bundle/**/*.msi
-          if-no-files-found: error
+          # warn, not error: the release step above already fails hard if no
+          # installer was built, and a storage problem here must not redden a
+          # run that has already published one.
+          if-no-files-found: warn
