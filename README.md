@@ -614,6 +614,11 @@ reading `អនកកលឿនបំផុត` instead of `អ្នកកំព
 and read back afterwards: if a letter went missing, the post stops rather than
 going out broken.
 
+**It never waits on you.** Pressing Post is the app's job and so is
+everything after it. If a press lands and nothing happens — which looks
+exactly like success from the outside — it presses the way a keyboard user
+would before giving up, and says which worked.
+
 **It answers the questions for you.** Pressing Post is often not the last
 press: TikTok keeps checking a video for about ten minutes after it goes up,
 and if you press Post before that finishes it asks "Continue to post?" —
