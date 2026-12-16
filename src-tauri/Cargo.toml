@@ -24,6 +24,25 @@ tauri-plugin-dialog = "2"   # native Save dialog for generated clips
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Publishing a finished short straight to YouTube — see src/youtube/.
+#
+# The sign-in is OAuth 2.0 with PKCE and a loopback redirect, so it needs a
+# random `state` and verifier (`rand`), the S256 challenge (`sha2`), the
+# URL-safe encoding both are written in (`base64`), somewhere to build the
+# authorize URL and parse the redirect's query (`url`), a local listener to
+# catch that redirect (`tokio`), and an HTTP client for the token exchange and
+# the upload itself (`reqwest`). `rustls-tls` rather than the platform's TLS so
+# the Windows and macOS builds behave the same.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "time", "sync"] }
+rand = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+url = "2"
+# Only for turning a publish time into the ISO 8601 YouTube wants. Already in
+# the tree by way of tauri, so naming it here costs no build time.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
 # Putting the exported clip on the clipboard as a file, so sharing it is a
 # paste into the chat rather than a drag out of Finder. These already arrive
 # with tauri on macOS, so naming them here costs nothing.

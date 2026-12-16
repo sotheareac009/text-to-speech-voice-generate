@@ -32,3 +32,10 @@ python/.venv-*/
 python/data/
 __pycache__/
 *.py[cod]
+
+# Application configuration: the Google OAuth client this app signs in as.
+# Not anyone's credential — see .env.example — but it is still not ours to
+# publish, and a fork needs its own.
+.env
+.env.*
+!.env.example

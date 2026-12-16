@@ -22,6 +22,11 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_dialog::DialogExt;
 
+// Publishing a finished short to the person's own YouTube channel. Self
+// contained on purpose: the OAuth credential never leaves that module, and
+// nothing in here knows a token exists.
+mod youtube;
+
 const HOST: &str = "127.0.0.1";
 const PORT: u16 = 8008;
 
@@ -1328,6 +1333,41 @@ async fn save_audio(
     Ok(Some(target.to_string_lossy().into_owned()))
 }
 
+/// A folder to keep finished videos in, chosen in the system's own panel.
+///
+/// The engine writes the videos, so the engine needs a real path — and a
+/// webview has no way to produce one. `showDirectoryPicker` hands the page a
+/// handle with no name anything else can open, and a file input gives a name
+/// with no folder. So the panel is opened here, where the answer *is* a path,
+/// the same way `save_audio` above asks where to put a clip.
+///
+/// `start` is where to open it: whatever is already in the field, when that is
+/// still a folder. A path that has gone away — an unplugged drive, a renamed
+/// folder — is ignored rather than passed on, because the panel decides for
+/// itself what to do with a directory that is not there and on macOS what it
+/// does is open somewhere unhelpful.
+///
+/// `Ok(None)` is a cancel, which is not an error and must not read as one.
+#[tauri::command]
+async fn pick_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+    let mut panel = app.dialog().file().set_title("Where to keep finished videos");
+    if let Some(from) = start.as_deref().map(str::trim).filter(|from| !from.is_empty()) {
+        let from = PathBuf::from(from);
+        if from.is_dir() {
+            panel = panel.set_directory(from);
+        }
+    }
+
+    // Blocking is correct here, for the reason given on `save_audio`: an async
+    // command runs off the main thread and the dialog plugin puts the panel on
+    // the main thread itself.
+    let Some(folder) = panel.blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let folder = folder.into_path().map_err(|err| err.to_string())?;
+    Ok(Some(folder.to_string_lossy().into_owned()))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1347,8 +1387,13 @@ pub fn run() {
             install_package,
             start_engine,
             save_audio,
+            pick_folder,
             copy_clip_to_clipboard,
-            raise_chat_app
+            raise_chat_app,
+            youtube::youtube_desk,
+            youtube::youtube_connect,
+            youtube::youtube_forget,
+            youtube::youtube_upload
         ])
         .setup(|app| {
             // Terminal equivalents of the setup screen's buttons, running

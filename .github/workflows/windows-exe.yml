@@ -107,6 +107,14 @@ jobs:
           Get-Content $req | Select-Object -Last 8
 
       - name: Build Windows installer
+        # Which Google application the Publish panel signs in as. Not anyone's
+        # credential — see .env.example — and they have to be here rather than
+        # in a file, because `src-tauri/build.rs` compiles them in and the
+        # runner has no .env. Unset secrets simply leave the panel saying this
+        # build cannot reach YouTube, which is the honest outcome for a fork.
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         run: npm run build:windows
 
       # A run artifact expires, needs a GitHub login to download, and is
