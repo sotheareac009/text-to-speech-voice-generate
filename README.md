@@ -608,6 +608,12 @@ it is doing. You can stop it at any point. The caption is the title as its
 first line and the rest underneath, because neither platform has a title box;
 if it is too long for the platform, the middle goes and the hashtags stay.
 
+**The caption is pasted, not typed.** Khmer loses its vowels and subscripts
+when it is typed into these editors one key at a time — a caption went up
+reading `អនកកលឿនបំផុត` instead of `អ្នកកំពុងហោះលឿនបំផុត`. It is pasted now,
+and read back afterwards: if a letter went missing, the post stops rather than
+going out broken.
+
 **It answers the questions for you.** Pressing Post is often not the last
 press: TikTok keeps checking a video for about ten minutes after it goes up,
 and if you press Post before that finishes it asks "Continue to post?" —
