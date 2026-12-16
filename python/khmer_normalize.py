@@ -31,6 +31,7 @@ out, because the model mumbles bare symbols and single letters.
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 
 from khmer_repeat import expand_repeats
 
@@ -134,6 +135,124 @@ _KH_ABBREVIATIONS: dict[str, str] = {
 _KH_ABBREVIATION_RE = re.compile(
     "|".join(re.escape(k) for k in sorted(_KH_ABBREVIATIONS, key=len, reverse=True))
 )
+
+
+# ── Units written short ──────────────────────────────────────────────────────
+#: Short forms the model spells out, and the word a reader says instead.
+#:
+#: `MB` is two capitals with no vowel between them, so `_as_word` leaves it
+#: alone and the model does what capitals tell it to do: it says *em bee*, in
+#: the middle of a Khmer sentence about file sizes. A lesson on storage then
+#: has no spoken word for its own subject. Nothing downstream can mend it —
+#: by then it is two letters of audio — so the word goes in before the model
+#: ever sees the text.
+#:
+#: Each entry carries both languages, because a unit is said in the language
+#: of the sentence around it and the letters it is written with are no guide
+#: to that: `MB` in a Khmer sentence is មេកាបៃ. That is also why this runs
+#: before the text is cut into script runs — `MB` is a Latin run of its own,
+#: however Khmer the sentence holding it is.
+#:
+#: What is deliberately *not* here:
+#:
+#: * `Mb`, `Gb`, `Kb` — a lower-case b is a bit and a capital B is a byte,
+#:   which is a distinction a networking lesson is often about, and a typist's
+#:   casing is not good enough evidence of which they meant. The spellings
+#:   that do carry it — `Mbps`, `Mb/s`, `MB/s` — are listed, and the bare
+#:   mixed-case pair is left as letters rather than guessed at.
+#: * `m`, `g`, `s`, `b` — a single letter is never safely a unit.
+#:
+#: An entry whose Khmer reading sounds wrong does not need a code change: the
+#: expansion happens before `pronounce.py`, so a line in `pronounce.json`
+#: mapping the Khmer word to a better spelling fixes it on the next sentence.
+class Unit(NamedTuple):
+    """How one short form is said, in each language that may be saying it."""
+
+    khmer: str
+    english: str
+    #: The English plural, where "5 megabyte" would be wrong. Khmer has none.
+    plural: str = ""
+    #: Expanded on its own, or only with a number beside it. `ms` is
+    #: milliseconds after a number and "Ms." in front of a surname; the
+    #: capitalised data units need no number, because a card comparing KB
+    #: with MB writes neither of them next to one.
+    bare: bool = True
+
+    def said(self, khmer: bool, count: str) -> str:
+        if khmer:
+            return self.khmer
+        if not self.plural or count in ("", "1", "1.0"):
+            return self.english
+        return self.plural
+
+
+_UNITS: dict[str, Unit] = {
+    # Size and storage.
+    "KB": Unit("គីឡូបៃ", "kilobyte", "kilobytes"),
+    "MB": Unit("មេកាបៃ", "megabyte", "megabytes"),
+    "GB": Unit("ជីកាបៃ", "gigabyte", "gigabytes"),
+    "TB": Unit("តេរាបៃ", "terabyte", "terabytes"),
+    # Speed. Bits, not bytes — kept apart from the row above on purpose.
+    "Kbps": Unit("គីឡូប៊ីត ក្នុងមួយវិនាទី", "kilobits per second"),
+    "Mbps": Unit("មេកាប៊ីត ក្នុងមួយវិនាទី", "megabits per second"),
+    "Gbps": Unit("ជីកាប៊ីត ក្នុងមួយវិនាទី", "gigabits per second"),
+    "Kb/s": Unit("គីឡូប៊ីត ក្នុងមួយវិនាទី", "kilobits per second"),
+    "Mb/s": Unit("មេកាប៊ីត ក្នុងមួយវិនាទី", "megabits per second"),
+    "Gb/s": Unit("ជីកាប៊ីត ក្នុងមួយវិនាទី", "gigabits per second"),
+    "KB/s": Unit("គីឡូបៃ ក្នុងមួយវិនាទី", "kilobytes per second"),
+    "MB/s": Unit("មេកាបៃ ក្នុងមួយវិនាទី", "megabytes per second"),
+    "GB/s": Unit("ជីកាបៃ ក្នុងមួយវិនាទី", "gigabytes per second"),
+    # Frequency: a WiFi band, and a processor's speed.
+    "kHz": Unit("គីឡូហឺត", "kilohertz"),
+    "MHz": Unit("មេកាហឺត", "megahertz"),
+    "GHz": Unit("ជីកាហឺត", "gigahertz"),
+    "Hz": Unit("ហឺត", "hertz", bare=False),
+    # Time. Latency is measured in these, and a lesson on it says the word.
+    "ms": Unit("មិល្លីវិនាទី", "millisecond", "milliseconds", bare=False),
+    # The metric units, whose dotted Khmer spellings are in
+    # `_KH_ABBREVIATIONS` above — these are the same units written in Latin.
+    "km": Unit("គីឡូម៉ែត្រ", "kilometre", "kilometres", bare=False),
+    "cm": Unit("សង់ទីម៉ែត្រ", "centimetre", "centimetres", bare=False),
+    "mm": Unit("មិល្លីម៉ែត្រ", "millimetre", "millimetres", bare=False),
+    "kg": Unit("គីឡូក្រាម", "kilogram", "kilograms", bare=False),
+}
+
+#: "5mb" is typed as often as "5 MB", and no casing of those four means
+#: anything else, so the lower-case spellings read the same. Nothing that
+#: carries the bit/byte distinction is folded this way: there the capital is
+#: the only thing telling the two apart.
+for _abbr in ("KB", "MB", "GB", "TB", "Kbps", "Mbps", "Gbps"):
+    _UNITS.setdefault(_abbr.lower(), _UNITS[_abbr])
+
+#: A unit, with the number in front of it when there is one.
+#:
+#: The left guard lets "5MB" through and keeps the "MB" out of a word like
+#: "AMB"; the right one keeps "MBs" and "GBit" out. Longest key first, so
+#: "MB/s" is matched before the "MB" inside it and "Mbps" before "ms" could
+#: ever reach it.
+_UNIT_RE = re.compile(
+    r"(?<![A-Za-z])(?:(?P<n>[0-9០-៩][0-9០-៩,.]*)\s*)?"
+    r"(?P<u>"
+    + "|".join(re.escape(k) for k in sorted(_UNITS, key=len, reverse=True))
+    + r")(?![A-Za-z0-9])"
+)
+
+
+def expand_units(text: str, khmer: bool) -> str:
+    """Short units written out as the words they stand for. See `_UNITS`."""
+    if not text:
+        return text
+
+    def repl(match: re.Match) -> str:
+        unit = _UNITS[match.group("u")]
+        count = match.group("n") or ""
+        # No number beside it, and not a form that is safe on its own.
+        if not count and not unit.bare:
+            return match.group(0)
+        word = unit.said(khmer, count)
+        return f"{count} {word}" if count else word
+
+    return _UNIT_RE.sub(repl, text)
 
 
 def _as_word(token: str) -> str:
@@ -315,10 +434,95 @@ def normalize_english(text: str) -> str:
     return _tidy(re.sub(r"[A-Za-z0-9]+", word_repl, text))
 
 
+# ── Latin letters, said by a Khmer voice ────────────────────────────────────
+
+#: How a Khmer speaker says each letter of the Latin alphabet.
+#:
+#: Measured, not assumed. On a finished lesson the two slowest lines in the
+#: film were the two carrying the most initialisms — "HTTP សុំទំព័រ TCP
+#: ធានាថាមិនបាត់ IP នាំទៅដល់ឧបករណ៍" read at 10.6 characters a second and the
+#: question naming three protocols at 10.1, against a median of 13.9 for the
+#: other seventeen. The engine's own checker flagged both, and one of them it
+#: marked as words missing or said twice even after three takes.
+#:
+#: The cause is that the Khmer voice is handed four Latin capitals and has to
+#: decide what to do with them. Written in Khmer, it has nothing to decide:
+#: it reads the letter names the way a teacher in Phnom Penh reads them, at
+#: the speed it reads everything else.
+#:
+#: These are transliterations of the English letter names as they are said in
+#: Khmer, which is how Cambodians read HTTP, TCP and IP — not the names of
+#: the Khmer consonants. Any one of them can be overridden without touching
+#: this file: put the initialism and what it should sound like in
+#: `pronounce.json` and it wins, because that runs after this.
+_LETTER_NAMES_KH: dict[str, str] = {
+    "A": "អេ",   "B": "ប៊ី",  "C": "ស៊ី",  "D": "ឌី",   "E": "អ៊ី",
+    "F": "អេហ្វ", "G": "ជី",   "H": "អេច",  "I": "អាយ",  "J": "ជេ",
+    "K": "ខេ",   "L": "អែល",  "M": "អឹម",  "N": "អិន",  "O": "អូ",
+    "P": "ភី",   "Q": "ឃ្យូ",  "R": "អា",   "S": "អេស",  "T": "ធី",
+    "U": "យូ",   "V": "វី",   "W": "ដាប់ប៊ែលយូ",        "X": "អិច",
+    "Y": "វ៉ាយ",  "Z": "ហ្សិត",
+}
+
+#: Two or more capitals in a row, dots allowed between them, as one token.
+#:
+#: Latin lookarounds rather than `\b`, because Khmer letters are word
+#: characters: `\bIP\b` does not match the IP in "IPនេះ", which is exactly
+#: where it needs to.
+_CAPS_RUN = re.compile(
+    r"(?<![A-Za-z])(?:[A-Z]\.){2,}[A-Z]?(?![A-Za-z])"
+    r"|(?<![A-Za-z])[A-Z]{2,}(?![A-Za-z])"
+)
+
+#: One capital standing on its own — the A, B and C of a multiple choice.
+#: Not a letter inside a word, and not one being used as an initial with a
+#: dot after it, which `_CAPS_RUN` has already had its turn at.
+_LONE_CAP = re.compile(r"(?<![A-Za-z.])([A-Z])(?![A-Za-z.])")
+
+
+def _spell_in_khmer(letters: str) -> str:
+    """"HTTP" → "អេច ធី ធី ភី"."""
+    return " ".join(_LETTER_NAMES_KH.get(c, c) for c in letters if c.isalpha())
+
+
+def say_latin_in_khmer(text: str) -> str:
+    """Write the initialisms of a Khmer sentence in Khmer.
+
+    Only initialisms and lone capitals. A Latin *word* is left exactly as it
+    is: the voice reads "Protocol", "Samsung" and "server" at its ordinary
+    pace already, and respelling them would be inventing a Khmer spelling for
+    a brand, which is a different and much worse mistake than reading one
+    slowly.
+    """
+    if not text:
+        return text
+
+    def caps(match: re.Match) -> str:
+        token = match.group(0).replace(".", "")
+        # A run of capitals that is a word — DRAFT, OK — is a word. An
+        # initialism either has no vowel in it or is one this file knows.
+        if len(token) > 1 and _VOWEL.search(token) and token not in _INITIALISMS:
+            return match.group(0)
+        return _spell_in_khmer(token)
+
+    text = _CAPS_RUN.sub(caps, text)
+    return _LONE_CAP.sub(lambda m: _spell_in_khmer(m.group(1)), text)
+
+
 def normalize_for_speech(text: str) -> str:
     """Normalise text of any script mix, each run in its own language."""
     if not text:
         return text
+    # Units first, and in one decision for the whole text rather than per run:
+    # a unit is said in the language of the sentence, and "MB" is a Latin run
+    # of its own however Khmer that sentence is. See `_UNITS`.
+    khmer = has_khmer(text)
+    text = expand_units(text, khmer)
+    # Initialisms before the scripts are split, so what was a Latin run
+    # becomes part of the Khmer run around it and is read as Khmer. See
+    # `_LETTER_NAMES_KH`.
+    if khmer:
+        text = say_latin_in_khmer(text)
     parts = [
         normalize_khmer(segment) if is_khmer else normalize_english(segment)
         for is_khmer, segment in split_scripts(text)
@@ -375,23 +579,48 @@ if __name__ == "__main__":
         ("វាជា Network តូចមួយហៅថា PAN។", "វាជា Network តូចមួយហៅថា Pan។"),
         ("PAN នៅជុំវិញខ្លួនអ្នក LAN នៅក្នុងផ្ទះ", "Pan នៅជុំវិញខ្លួនអ្នក Lan នៅក្នុងផ្ទះ"),
     ]
+    # Initials inside a Khmer sentence are written in Khmer, so the Khmer
+    # voice reads the letter names instead of deciding what to do with four
+    # Latin capitals. It used to leave them alone, and the cost of that was
+    # measurable: on a finished lesson the two lines carrying the most
+    # initialisms were the two slowest in the film by a third, and the engine
+    # marked one of them as words missing after three takes. The intent of
+    # these cases has not changed — TV is still said as letters and not as a
+    # word — only which alphabet those letters are written in.
     said_as_letters = [
-        "ទូរស័ព្ទ Laptop និង Smart TV។",   # TV: initials, and people say them
-        "មើល API និង URL",                  # likewise
-        "ផ្ញើ SMS",                         # no vowel, so no word to say
-        "HTML និង CSS",
-        "Open the Laptop and press Start",  # ordinary English, already fine
+        ("ទូរស័ព្ទ Laptop និង Smart TV។", "ទូរស័ព្ទ Laptop និង Smart ធី វី។"),
+        ("មើល API និង URL", "មើល អេ ភី អាយ និង យូ អា អែល"),
+        ("ផ្ញើ SMS", "ផ្ញើ អេស អឹម អេស"),          # no vowel, so no word to say
+        ("HTML និង CSS", "អេច ធី អឹម អែល និង ស៊ី អេស អេស"),
+        # An initialism against Khmer with no space between them.
+        ("IPនេះ", "អាយ ភីនេះ"),
+        # A question's options, which is where it shows most.
+        ("A HTTP, B TCP ឬ C DNS", "អេ អេច ធី ធី ភី, ប៊ី ធី ស៊ី ភី ឬ ស៊ី ឌី អិន អេស"),
+    ]
+    # English sentences are read by an English voice and want none of this.
+    untouched_english = [
+        "Open the Laptop and press Start",
         "YouTube is a Network",
+        "The HTTP request failed",
+        "Send an SMS to me",
     ]
     for typed, spoken in said_as_words:
         got = normalize_for_speech(typed)
         assert got == spoken, f"{typed!r} -> {got!r}, wanted {spoken!r}"
-    for typed in said_as_letters:
+    for typed, spoken in said_as_letters:
+        got = normalize_for_speech(typed)
+        assert got == spoken, f"{typed!r} -> {got!r}, wanted {spoken!r}"
+    for typed in untouched_english:
         got = normalize_for_speech(typed)
         assert got == typed, f"{typed!r} should be untouched, got {got!r}"
     assert _as_word("I") == "I" and _as_word("A") == "A"
+    # Two capitals with a vowel are a word, not initials, in either alphabet.
     assert normalize_for_speech("ចុច OK") == "ចុច Okay"
-    print(f"capitals: {len(said_as_words) + len(said_as_letters) + 3} checks pass")
+    assert normalize_for_speech("ហៅថា PAN។") == "ហៅថា Pan។"
+    print(
+        f"capitals: {len(said_as_words) + len(said_as_letters)}"
+        f" + {len(untouched_english)} + 4 checks pass"
+    )
 
     # Khmer abbreviations written with dots. `គ.ម` is "km"; the model said
     # only *គ*, because the dot was being read as the end of a sentence.
@@ -412,3 +641,43 @@ if __name__ == "__main__":
     # But a full stop that ends the sentence leaves the shorthand working.
     assert normalize_for_speech("I love u.") == "I love you."
     print(f"abbreviations: {len(abbreviated) + 3} checks pass")
+
+    # Units written short. "MB" is two capitals with no vowel, so the model
+    # spelled it — *em bee* — in the middle of a Khmer sentence about sizes.
+    # Checked rather than printed, for the same reason as the capitals above:
+    # the only other way to notice is to listen to a finished video.
+    units = [
+        ("ឯកសារនេះមានទំហំ 5 MB។", "ឯកសារនេះមានទំហំ ប្រាំ មេកាបៃ។"),
+        # Bare, with no number beside it: a card comparing two sizes.
+        ("MB ធំជាង KB", "មេកាបៃ ធំជាង គីឡូបៃ"),
+        # Bits, not bytes — the distinction a networking lesson turns on.
+        ("ល្បឿន 100 Mbps", "ល្បឿន មួយរយ មេកាប៊ីត ក្នុងមួយវិនាទី"),
+        ("ទាញយក 12 MB/s", "ទាញយក ដប់ពីរ មេកាបៃ ក្នុងមួយវិនាទី"),
+        # No space, as it is typed on a slide.
+        ("ទំហំ 512MB", "ទំហំ ប្រាំរយដប់ពីរ មេកាបៃ"),
+        ("ទំហំ 2gb", "ទំហំ ពីរ ជីកាបៃ"),
+        # A WiFi band, and a latency.
+        ("រលកសញ្ញា 2.4 GHz", "រលកសញ្ញា ពីរចុចបួន ជីកាហឺត"),
+        ("ការពន្យារពេល 50 ms។", "ការពន្យារពេល ហាសិប មិល្លីវិនាទី។"),
+        # The same units in an English sentence are English words, and the
+        # plural follows the number rather than being guessed.
+        ("about 5 MB in size", "about 5 megabytes in size"),
+        ("It is 1 MB, not 1 GB.", "It is 1 megabyte, not 1 gigabyte."),
+    ]
+    untouched = [
+        # The "ms" inside SMS is not a unit; the initialism itself is now
+        # spelled in Khmer, which is checked with the other capitals above.
+        "Ms. Sok is here.",        # "ms" with no number is a title
+        "GBit is not a unit",      # a letter after it, so not a unit either
+        "ចុច Combine រួចរក្សាទុក",   # "mb" inside a word
+    ]
+    for typed, spoken in units:
+        got = normalize_for_speech(typed)
+        assert got == spoken, f"{typed!r} -> {got!r}, wanted {spoken!r}"
+    for typed in untouched:
+        got = normalize_for_speech(typed)
+        assert got == typed, f"{typed!r} should be untouched, got {got!r}"
+    # Mb against MB is a bit against a byte, and casing is not evidence
+    # enough of which was meant: the bare mixed-case form is left alone.
+    assert normalize_for_speech("ទំហំ 5 Mb") == "ទំហំ ប្រាំ Mb"
+    print(f"units: {len(units) + len(untouched) + 1} checks pass")
