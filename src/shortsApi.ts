@@ -57,12 +57,41 @@ export interface ShortVideo {
   file: string;
   srt: string;
   title: string;
+  /**
+   * The folder your own copy went into, when a save folder was given. Named
+   * after the title, so it is also the only readable name this video has —
+   * the one in the engine's library is `short_<id>`, which no Khmer title
+   * survives. See `SaveFolder`.
+   */
+  saved?: string;
+  /**
+   * The run that made this short in more than one language.
+   *
+   * The same string on every language of one short, absent when a short was
+   * made in one. It is what lets the library put a short back together: the
+   * ids cannot, because a batch numbers its videos by idea, so trimming the
+   * number off one finds the other ideas rather than the other languages.
+   */
+  set?: string;
+  /**
+   * What this one is spoken in — "Khmer", "English".
+   *
+   * Only on a video made since the same short could be rendered in several
+   * languages at once. Without it there is nothing to tell two files of the
+   * same short apart in a list, and nothing to label the right set of
+   * hashtags with when it is posted.
+   */
+  language?: string;
   seconds: number;
   bytes: number;
   created: number;
   /** Everything the video was made with — saved beside it by the engine. */
   request?: {
     script: Script;
+    /** The language the script itself was written in. */
+    language?: string;
+    /** Every language this run was asked for, the script's own included. */
+    languages?: string[];
     voice?: { key: string; style: string; pace: string; speed: number; energy?: number };
     visuals?: { style: string };
     transition?: { name: string; seconds: number };
@@ -126,7 +155,91 @@ export const research = (interest: string, platform: string, web: boolean) =>
 export const writeScript = (idea: string, seconds: number, tone: string, language: string) =>
   waitFor<Script>("/api/script", { idea, seconds, tone, language });
 
-export const startRender = (request: unknown) => post<{ jobId: string }>("/api/render", request);
+/**
+ * The same script, said in another language.
+ *
+ * Called while the script is being written rather than during the render, so
+ * every language can be read and fixed before any of them costs a picture.
+ */
+export const sayAgain = (script: Script, from: string, to: string) =>
+  waitFor<Script>("/api/retell", { script, from, to });
+
+/**
+ * Start a render.
+ *
+ * `languages` says how many videos are coming: one language and the `done`
+ * event carries that video exactly as it always did, several and it carries
+ * the set. See `languages.ts` in the engine.
+ */
+export const startRender = (request: unknown) =>
+  post<{ jobId: string; languages?: number }>("/api/render", request);
+
+/**
+ * Every file that is the same short as this one — its other languages.
+ *
+ * A short made in two languages is two files in the library, and opening one
+ * should bring back both. Since this feature existed, each carries a `set`
+ * that says so outright, and that is all this needs.
+ *
+ * Before it did, there was only the id. A run numbers its videos `<job>-1`,
+ * `<job>-2`, so trimming the number off would find the sisters — and would
+ * equally find the other *ideas* of a batch, which are different videos
+ * entirely. The two are told apart by language: the languages of one short
+ * are all different, and the ideas of a batch all share one. So the guess is
+ * only made when every candidate names a language and no two name the same.
+ * It leaves a batch alone, and it recovers the shorts made in the few days
+ * between the languages landing and `set` landing.
+ */
+export function sameShort(item: ShortVideo, library: ShortVideo[]): ShortVideo[] {
+  if (item.set) {
+    const named = library.filter((one) => one.set === item.set);
+    return named.length ? named : [item];
+  }
+  if (!item.language) return [item];
+  const stem = item.id.replace(/-\d+$/, "");
+  if (stem === item.id) return [item];
+  const maybe = library.filter((one) => one.id.replace(/-\d+$/, "") === stem && !one.set);
+  const languages = maybe.map((one) => one.language);
+  if (maybe.length < 2) return [item];
+  if (languages.some((one) => !one)) return [item];
+  if (new Set(languages).size !== languages.length) return [item];
+  return maybe;
+}
+
+/** Where one language of a render has got to, so the page can show a list. */
+export interface LanguageStep {
+  index: number;
+  total: number;
+  name: string;
+  state: "saying" | "rendering" | "done" | "failed";
+  why?: string;
+}
+
+/** What a render of several languages finishes with. */
+export interface LanguageSet {
+  videos: ShortVideo[];
+  failed: { language: string; why: string }[];
+}
+
+/**
+ * The languages a run will actually make, the script's own first.
+ *
+ * The same rule the engine holds to — it is repeated here only so the page
+ * can say how many videos are coming before anything is started.
+ */
+export function pickLanguages(asked: string[], spokenIn: string): string[] {
+  const same = (a: string, b: string) => {
+    const left = a.trim().toLowerCase();
+    const right = b.trim().toLowerCase();
+    const khmer = (one: string) => /khmer|ខ្មែរ/.test(one);
+    return left === right || (khmer(left) && khmer(right));
+  };
+  const picked = [spokenIn.trim() || "English"];
+  for (const one of asked.map((x) => x.trim()).filter(Boolean)) {
+    if (!picked.some((had) => same(had, one))) picked.push(one);
+  }
+  return picked.slice(0, 6);
+}
 
 /* ── A list of ideas, a video each ─────────────────────────────────────── */
 
@@ -145,6 +258,8 @@ export interface BatchStep {
   title?: string;
   scenes?: number;
   why?: string;
+  /** How many videos this idea made — more than one when several languages. */
+  made?: number;
 }
 
 export interface BatchResult {

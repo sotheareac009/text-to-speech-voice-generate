@@ -1343,6 +1343,36 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .scene-check.off { color: var(--warn, #e0a33e); }
 .scene-voice .btn.tiny { flex: 0 0 auto; }
 
+/* ── a line of narration, with its take beside it ────────────────────────
+ *
+ * Every other `.take` in the app is a row in a list: one line of text and a
+ * control or two, and the text is allowed to be squeezed because it is a
+ * label. This one is not a label — it is a textarea holding a sentence the
+ * person is editing, and it cannot be squeezed.
+ *
+ * It was. `.scene-voice` sets no basis of its own, so it sizes to its
+ * widest content, and when the engine adds a note to a line ("the scene
+ * reads 16% off the film's pace") that content became six hundred pixels
+ * that refused to shrink. `.take-main` has `min-width: 0`, so it is the one
+ * that gave: on exactly the lines carrying a note, the textarea collapsed to
+ * a single character a line while the lines either side of it looked fine.
+ *
+ * So the controls go under the text, always. Wrapping only when a note
+ * turned up was the first fix and it worked, but it made the list jump —
+ * a row with a note twice the height of the one above it and the controls
+ * in a different place. A line being edited wants its full width whether or
+ * not the engine had something to say about it.
+ */
+.take.line {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.take.line > .take-main { flex: 0 0 auto; padding-bottom: 8px; }
+.take.line > .scene-voice { padding: 0 13px 11px; }
+/* The note wraps rather than setting a floor on the row. */
+.take.line > .scene-voice > .hint { flex: 0 1 auto; min-width: 0; }
+
 /* ── the render-fault screen ──────────────────────────────────────────────
    Shown only when a render throws, in place of a blank window. Plain and
    quiet on purpose: it is a message, not a part of the app. */
@@ -1483,4 +1513,885 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .batch-video strong {
   font-size: 13px;
   line-height: 1.3;
+}
+
+.note.bad { color: var(--bad); }
+
+/* The lesson style's palette: presets first, then the five pickers. */
+.lesson-colours { margin-top: 10px; }
+.lesson-colours .chips { margin-bottom: 10px; }
+.lesson-colours .chip .dab:nth-child(2) { margin-left: -4px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 14px 18px; }
+
+/* A slider with its reset beside it, as the pace dial uses. */
+.slider-row { display: flex; align-items: center; gap: 12px; }
+.slider-row input[type="range"] { flex: 1 1 auto; min-width: 0; }
+
+/* ===========================================================================
+   Publish to YouTube
+   ---------------------------------------------------------------------------
+   One panel, used by the Shorts page (one video) and the Batch page (a whole
+   run), so everything here has to read well at either size.
+
+   The shape is a review card, not a form: a still from the film on the left,
+   the words that will go out beside it, and one action bar at the foot of the
+   block. A published row collapses to a single settled line — ten finished
+   videos should read as a list, not as ten forms.
+   =========================================================================== */
+
+/* ── the accounts strip ─────────────────────────────────────────────────── */
+
+.yt-accounts { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+
+.yt-account {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  transition: border-color var(--fast), background var(--fast), box-shadow var(--fast);
+}
+.yt-account:hover { border-color: var(--border-strong); }
+.yt-account.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* The card itself is the button and the ✕ is beside it — the same shape as a
+   take row, so both are reachable from the keyboard and neither nests. */
+.yt-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 9px 13px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.yt-main:disabled { cursor: default; }
+
+.yt-main img,
+.yt-blank {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--surface-3);
+}
+/* No picture: the first letter, which beats an empty grey disc. */
+.yt-blank {
+  display: grid;
+  place-items: center;
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.yt-who { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+/* One line each. A channel name and an address are both long enough to wrap a
+   card into a paragraph, which is what made this look broken. */
+.yt-who > strong,
+.yt-who > span {
+  max-width: 21ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.yt-who > strong { font-size: 0.85rem; font-weight: 600; letter-spacing: -0.01em; }
+.yt-who > span { font-size: 0.75rem; color: var(--muted); }
+
+.yt-tick {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+/* Resting state stays clean: the ✕ appears when the card is pointed at, or
+   when it is tabbed to, so it can still be reached without a mouse. */
+.yt-drop {
+  align-self: stretch;
+  flex: 0 0 30px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  cursor: pointer;
+  opacity: 0;
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+  transition: opacity var(--fast), color var(--fast), background var(--fast);
+}
+.yt-account:hover .yt-drop,
+.yt-drop:focus-visible { opacity: 1; }
+.yt-drop:hover { color: var(--bad); background: var(--bad-soft); }
+
+/* Connect / add: dashed, so it reads as the empty slot rather than an action
+   competing with Upload. */
+.yt-add {
+  padding: 9px 15px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--fg-soft);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+  transition: border-color var(--fast), color var(--fast), background var(--fast);
+}
+.yt-add:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.yt-add:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* ── the list ───────────────────────────────────────────────────────────── */
+
+.yt-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  padding-bottom: 2px;
+}
+.yt-bar > .take-meta { flex: 1; }
+
+.yt-list { display: grid; gap: 10px; margin-top: 14px; }
+
+.yt-item {
+  display: flex;
+  gap: 14px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  transition: border-color var(--fast), background var(--fast);
+}
+/* ── published ──────────────────────────────────────────────────────────
+   The moment a video lands is the one the whole panel is for, so it gets the
+   green the rest of the app uses for "this worked", a tick that arrives with
+   it, and the real youtu.be address — nothing proves it is up like the link
+   that opens it. */
+
+.yt-item.done {
+  border-color: color-mix(in srgb, var(--ok) 36%, transparent);
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  animation: yt-landed 0.6s var(--ease);
+}
+.yt-item.done .yt-fields { justify-content: center; gap: 8px; }
+
+/* Settles out of a brighter green, so a row finishing is seen even when the
+   eye is somewhere else down a batch of ten. */
+@keyframes yt-landed {
+  from {
+    transform: scale(0.988);
+    border-color: color-mix(in srgb, var(--ok) 70%, transparent);
+    background: color-mix(in srgb, var(--ok) 22%, transparent);
+  }
+}
+
+.yt-won { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+
+.yt-badge {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  border-radius: 50%;
+  background: var(--ok);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+  animation: yt-tick 0.42s var(--ease) 0.1s backwards;
+}
+@keyframes yt-tick {
+  from { transform: scale(0.3); opacity: 0; }
+}
+
+.yt-said-up {
+  font-size: 0.84rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ok);
+}
+
+/* Who can see it, as a fact rather than a control. */
+.yt-tag {
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+  color: var(--ok);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: capitalize;
+}
+
+/* A time is not a state, so it does not take the capitalising the privacy
+   words want, and it is longer than the other tags — give it room. */
+.yt-tag.when { text-transform: none; font-weight: 550; letter-spacing: 0; }
+
+.yt-link { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; }
+.yt-link > code { font-size: 0.72rem; }
+
+/* Nothing left to send. A settled line, not a greyed-out primary button
+   pretending there is still something to press. */
+.yt-foot.all-up { display: flex; justify-content: flex-start; gap: 12px; }
+
+/* Someone who has asked for less movement gets the colour and none of it. */
+@media (prefers-reduced-motion: reduce) {
+  .yt-item.done,
+  .yt-badge { animation: none; }
+}
+
+/* A still from the film.
+   
+   The column is the same 104px a scene's picture gets, and it runs the whole
+   height of the row rather than standing in a 9:16 box with dead space under
+   it — the row is as tall as its description, so a fixed height left a gap
+   that got bigger the more there was to read. Fixed width and a centred crop,
+   not a fixed shape: a batch whose pictures were each a different width
+   because each description was a different length would be worse than the
+   gap. */
+.yt-thumb {
+  position: relative;
+  flex: 0 0 104px;
+  width: 104px;
+  align-self: stretch;
+  /* Never shorter than a still worth looking at, however little text there is. */
+  min-height: 150px;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: #000;
+}
+/* Absolute rather than `height: 100%`: the box's height comes from being
+   stretched, and a percentage against that is not something to rely on. */
+.yt-thumb video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* A published row is three short lines, so stretching there would letterbox a
+   vertical video. It keeps its own small shape instead. */
+.yt-item.done .yt-thumb {
+  flex-basis: 50px;
+  width: 50px;
+  align-self: center;
+  min-height: 0;
+  height: 89px;
+}
+
+/* The length, the way every video player writes it. */
+.yt-dur {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+.yt-item.done .yt-dur { display: none; }
+
+.yt-fields { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.yt-fields > .field { margin-top: 10px; }
+.yt-fields > .btn { align-self: flex-start; }
+
+/* Room between the choice and the fields it governs. */
+.yt-pick { margin-bottom: 10px; }
+.yt-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Label on the left, the count against YouTube's limit on the right. */
+.yt-label { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.yt-count {
+  font-style: normal;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* Within a tenth of the limit: worth noticing before the text is cut. */
+.yt-count.near { color: var(--warn); }
+
+/* A caption and its hashtags. The height is set from the text by `grow` in
+   Publish.tsx, so the tag line is never clipped half-way through; this only
+   says where to start and where to stop. No drag handle: there is nothing
+   left for it to do. */
+.yt-text {
+  width: 100%;
+  min-height: 86px;
+  max-height: 340px;
+  resize: none;
+  overflow-y: auto;
+  line-height: 1.55;
+  font-family: var(--font-script);
+}
+
+.yt-climb { display: flex; align-items: center; gap: 11px; margin-top: 11px; }
+.yt-said { margin-top: 11px; }
+
+/* ── the action bar ─────────────────────────────────────────────────────── */
+
+/* The same bar a block's own footer is, pulled out to the block's edges from
+   inside the body — Block has no footer slot of its own. */
+/* The bar at the foot of the panel: the three answers and the upload button
+   on one line, and under them the sentence saying what those answers will
+   do. The sentence is the one thing that will not fit on the line — it runs
+   to three rows of text at this panel's width. */
+.yt-foot {
+  display: grid;
+  gap: 12px;
+  margin: 18px -20px -18px;
+  padding: 15px 20px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+
+/* One labelled cell per answer, then the button, all on one line. The cells
+   take only the width they need so the button keeps the rest and stays hard
+   right; when the window is too narrow for all four they wrap as whole
+   cells, each still under its own label. */
+.yt-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 13px 22px;
+}
+.yt-set > .field { flex: 0 0 auto; }
+.yt-set .segmented { width: fit-content; }
+/* A switch sitting under its own label needs no second copy of the name, so
+   it says what it is set to instead. */
+.yt-set .switch { font-size: 0.82rem; }
+/* Every control on the row gets the same height, so the labels above them sit
+   on one line and the cells align whichever way the row packs. */
+.yt-set .field > :last-child { min-height: 37px; align-items: center; }
+/* ── When it goes out ────────────────────────────────────────────────────
+ *
+ * The publish time, in the app's own furniture rather than the platform's.
+ * `<input type="datetime-local">` draws itself differently in every browser,
+ * puts the date in whatever order the machine prefers and offers a 24-hour
+ * clock whatever the rest of the page says — so the date is a button that
+ * opens a calendar, and the time is an hour, a minute and AM or PM.
+ */
+.when-cell { position: relative; }
+
+/* Reads as a field, behaves as a button. */
+.when-day {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 182px;
+  font: inherit;
+  font-size: 0.87rem;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--fast), box-shadow var(--fast), background var(--fast);
+}
+.when-day:hover:not(:disabled) { border-color: var(--border-strong); }
+.when-day:disabled { opacity: 0.5; cursor: default; }
+.when-day.open,
+.when-day:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+.when-day > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.when-day.open > svg { stroke: var(--accent); }
+
+/* Hour, minute, and which half of the day. */
+.when-time { display: flex; align-items: center; gap: 7px; }
+.when-time .select-wrap { width: auto; }
+.when-time select { min-width: 62px; padding-left: 11px; }
+.when-colon { font-style: normal; color: var(--muted); font-weight: 600; }
+
+/* The calendar opens upwards: this row lives at the bottom of a tall card,
+   so the room is always above it, never below. */
+.cal {
+  position: absolute;
+  z-index: 40;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: 258px;
+  padding: 12px 12px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  animation: cal-in 0.14s ease-out;
+}
+/* Opening downwards instead, when the footer has been scrolled near the top
+   of the window and there is nothing above it to open into. */
+.cal.down { bottom: auto; top: calc(100% + 8px); }
+@keyframes cal-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { .cal { animation: none; } }
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.cal-head > strong { font-size: 0.84rem; font-weight: 600; letter-spacing: -0.01em; }
+.cal-step {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--fg-soft);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast);
+}
+.cal-step:hover:not(:disabled) { background: var(--surface-2); color: var(--fg); }
+.cal-step:disabled { opacity: 0.3; cursor: default; }
+
+.cal-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-dow {
+  display: grid;
+  place-items: center;
+  height: 22px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.cal-day {
+  height: 30px;
+  display: grid;
+  place-items: center;
+  font: inherit;
+  font-size: 0.79rem;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast);
+}
+.cal-day:hover:not(:disabled) { background: var(--surface-2); }
+/* A day that has gone: still drawn, so the month reads as a month, but
+   plainly not on offer. */
+.cal-day:disabled { color: var(--muted); opacity: 0.4; cursor: default; }
+.cal-day.today { border-color: var(--border-strong); font-weight: 650; }
+.cal-day.on,
+.cal-day.on:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.cal-day:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.yt-go { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.yt-go > .btn { margin-top: 0; }
+
+/* What those answers mean, under the row they describe: too long a sentence
+   to share a line with three controls and a button. */
+.yt-act {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+}
+.yt-mean {
+  flex: 1 1 320px;
+  min-width: 0;
+  max-width: 78ch;
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+/* Where it is going. The channel carries the weight — the word "to" does not
+   need to be read, the name does. */
+.yt-dest { font-size: 0.74rem; color: var(--muted); }
+.yt-dest > strong { font-weight: 600; color: var(--fg-soft); }
+
+/* ── Several languages, one short ────────────────────────────────────────
+ *
+ * A short can be rendered in more than one language at once: the script is
+ * written once and said again in each, over the same pictures. These are the
+ * three things that needs on screen — which languages to also make it in,
+ * where each one has got to while it runs, and which language a finished
+ * file is.
+ */
+
+/* The chips that pick the extra languages. Full width under the settings
+   row rather than a fourth control in it: six chips do not fit beside three
+   selects at this panel's width, and wrapping them mid-row looked broken. */
+.also-in { margin-top: 13px; }
+.also-in > .chips { margin-top: 2px; }
+
+/* Where each language is, while a run of several is going. One line, one
+   language, so a long render is readable at a glance instead of being read
+   out of the log. */
+.lang-run {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 12px;
+}
+.lang-at {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  font-size: 0.78rem;
+  color: var(--fg-soft);
+}
+/* The dot carries the state, so the row reads without the words. */
+.lang-at > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: 0 0 auto;
+}
+.lang-at > em { font-style: normal; font-size: 0.72rem; color: var(--muted); }
+.lang-at.saying > i,
+.lang-at.rendering > i {
+  background: var(--accent);
+  animation: lang-pulse 1.4s var(--ease) infinite;
+}
+.lang-at.saying,
+.lang-at.rendering { border-color: var(--accent-line); color: var(--fg); }
+.lang-at.done > i { background: var(--ok); }
+.lang-at.done { border-color: color-mix(in srgb, var(--ok) 38%, transparent); }
+.lang-at.failed > i { background: var(--bad); }
+.lang-at.failed { border-color: var(--bad-line); color: var(--bad-ink); }
+@keyframes lang-pulse {
+  50% { opacity: 0.3; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lang-at > i { animation: none; }
+}
+
+/* Which language a finished file is. On the video, not in a caption below
+   it: two cuts of one short differ only in what is said, so the label has to
+   be where the eye already is. */
+.lang-tag {
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+/* The same thing on a publish row, where it rides beside the send switch. */
+.yt-lang {
+  margin-left: 2px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+  font-style: normal;
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+/* Several finished files, side by side.
+ *
+ * One result is a 240px player beside its details and that is right. Two
+ * stacked is most of a screen and three is a scroll, so a run of several
+ * languages lays them out across instead and shrinks the players to suit. */
+.short-results.side-by-side {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 6px 18px;
+}
+.short-results.side-by-side .short-result video { width: 150px; }
+
+/* One tab per language's script.
+ *
+ * Every language is written before a picture is drawn, so there is a script
+ * per language to read and fix. Tabs rather than one long page of them: they
+ * are the same script, and the thing worth seeing is the difference. */
+.lang-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 16px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border);
+}
+.lang-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--fg-soft);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast), border-color var(--fast);
+}
+.lang-tab:hover { background: var(--surface-2); color: var(--fg); }
+.lang-tab.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+/* Which one Claude wrote from the idea; the rest are it said again. Quiet,
+   because it is worth knowing once and never again. */
+.lang-tab > i {
+  font-style: normal;
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.lang-tab.waiting { cursor: default; color: var(--muted); }
+.lang-tab.waiting:hover { background: transparent; color: var(--muted); }
+
+/* ── A card you can fold away ────────────────────────────────────────────
+ *
+ * The Shorts and Batch pages are long: settings, script, pictures, render,
+ * publish, library, one under another. Once you know them, most are in the
+ * way most of the time. Open is always the starting state — see Block.tsx.
+ */
+
+/* The whole heading is the control, so the target is the text you were
+   going to read anyway rather than a chevron beside it. */
+.block-fold {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.block-fold > span { min-width: 0; }
+/* Pointing down when the card is open, right when it is folded — the usual
+   way round, and the only thing that says which it is from a distance. */
+.block-fold > svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  color: var(--muted);
+  transform: rotate(90deg);
+  transition: transform var(--fast), color var(--fast);
+}
+.block-fold:hover > svg { color: var(--fg-soft); }
+.block.folded .block-fold > svg { transform: rotate(0deg); }
+/* A folded card is a heading, so the padding below it has to come back —
+   the open one gets its lower padding from the body that is now gone. */
+.block.folded .block-head { padding-bottom: 15px; }
+/* Folded, the title carries the card on its own, so the explanation under it
+   is one line rather than three. */
+.block.folded .block-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.block-fold:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 3px;
+  border-radius: var(--r-sm);
+}
+
+/* ── Facebook and TikTok ─────────────────────────────────────────────────
+ *
+ * The panel that posts through a browser rather than through an API. It
+ * looks like the YouTube panel on purpose — same rows, same footer — because
+ * it answers the same questions; what differs is the sign-in cards at the
+ * top, which have to say plainly whether a window is signed in, since a run
+ * that reaches a login page has nowhere to go.
+ */
+.soc-where {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(258px, 1fr));
+  gap: 11px;
+}
+.soc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 14px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  transition: border-color var(--fast), background var(--fast);
+}
+.soc-card:hover { border-color: var(--border-strong); }
+.soc-card.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface-2));
+}
+
+.soc-pick {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.soc-name { font-size: 0.92rem; font-weight: 600; letter-spacing: -0.01em; }
+.soc-said {
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+.soc-said.in {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent);
+}
+.soc-said.out {
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+}
+.soc-pick .yt-tick { margin-left: auto; }
+
+.soc-acts { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.soc-acts > .btn { margin-top: 0; }
+.soc-how { margin-top: 11px; max-width: 76ch; }
+.soc-warn { color: var(--warn); font-weight: 600; }
+
+/* How far each video got, per platform, under its own row. */
+.soc-states { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 4px; }
+.soc-state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border-strong);
+  font-size: 0.72rem;
+}
+.soc-state > b { font-weight: 650; }
+.soc-state > i { font-style: normal; color: var(--muted); }
+.soc-state.going {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.soc-state.going > i { color: var(--accent); }
+.soc-state.done {
+  border-color: color-mix(in srgb, var(--ok) 36%, transparent);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.soc-state.done > b,
+.soc-state.done > i { color: var(--ok); }
+.soc-state.unsure {
+  border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+.soc-state.unsure > b,
+.soc-state.unsure > i { color: var(--warn); }
+.soc-state.failed {
+  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
+  background: color-mix(in srgb, var(--bad) 9%, transparent);
+}
+.soc-state.failed > b { color: var(--bad); }
+.soc-why { color: var(--fg-soft); max-width: 46ch; }
+.soc-shot { color: var(--accent); text-decoration: none; font-weight: 600; }
+.soc-shot:hover { text-decoration: underline; }
+
+/* What the browser is doing, as it does it. */
+.soc-log {
+  margin-top: 13px;
+  max-height: 230px;
+  overflow: auto;
+  padding: 11px 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.73rem;
+  line-height: 1.75;
+  color: var(--fg-soft);
+}
+.soc-line { white-space: pre-wrap; }
+.soc-line.head { color: var(--fg); font-weight: 650; margin-top: 6px; }
+
+/* The tick box on a platform card: an empty ring until it is chosen. */
+.soc-dot {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  font-size: 0.68rem;
+  line-height: 1;
+  color: transparent;
+  transition: background var(--fast), border-color var(--fast), color var(--fast);
+}
+.soc-card.on .soc-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }

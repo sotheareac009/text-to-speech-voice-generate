@@ -21,9 +21,14 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+
+import { Publish } from "./Publish";
+import { Social } from "./Social";
 import { Block } from "./Block";
+import { SaveFolder } from "./SaveFolder";
 import {
   cancelJob,
+  pickLanguages,
   eventsUrl,
   filePath,
   getShortsConfig,
@@ -105,6 +110,25 @@ function spell(minutes: number): string {
  * already made here. What a batch is *about* gets keys of its own, so
  * choosing three minutes for a batch does not change the Shorts tab.
  */
+/**
+ * What the languages list starts as, for somebody who already had one chosen.
+ *
+ * The single Language box became a list of them, so a choice made before
+ * this existed becomes the first entry rather than reverting to the default.
+ */
+function firstLanguages(older: string): string[] {
+  try {
+    const before = localStorage.getItem(`shorts.${older}`);
+    if (before !== null) {
+      const one = JSON.parse(before) as string;
+      if (typeof one === "string" && one.trim()) return [one];
+    }
+  } catch {
+    /* storage off: the default below is fine */
+  }
+  return [LANGUAGES[0]];
+}
+
 function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
   const [value, setValue] = useState<T>(() => {
     try {
@@ -175,7 +199,16 @@ export default function Batch() {
   const [ideas, setIdeas] = useKept<string[]>("batchIdeaList", FROM_THE_OLD_BOX);
   const [seconds, setSeconds] = useKept("batchSeconds", 45);
   const [tone, setTone] = useKept("batchTone", TONES[0]);
-  const [language, setLanguage] = useKept("batchLanguage", LANGUAGES[0]);
+  /*
+   * Every language each idea is made in.
+   *
+   * Shared with the Shorts tab, like the rest of the settings below: someone
+   * who posts in two languages posts in two languages whichever tab the
+   * video came from. Pick two and every idea makes two videos, each with its
+   * own script, voice, captions, title and hashtags — written once per idea
+   * and said again for the rest, over one set of pictures. See retell.ts.
+   */
+  const [langs, setLangs] = useKept<string[]>("langs", firstLanguages("batchLanguage"));
 
   // Shared with the Shorts tab on purpose — see useKept above.
   const [voice, setVoice] = useKept("voice", "female");
@@ -193,6 +226,9 @@ export default function Batch() {
   const [capText] = useKept("capText", "#FFFFFF");
   const [musicOn, setMusicOn] = useKept("musicOn", true);
   const [musicVolume, setMusicVolume] = useKept("musicLevel", 0.2);
+  // Shared with the Shorts tab on purpose: it is the same folder either way,
+  // and setting it twice would be one more thing to get out of step.
+  const [saveTo, setSaveTo] = useKept("saveTo", "");
   /*
    * The track chosen in the Shorts tab, used here too.
    *
@@ -217,8 +253,30 @@ export default function Batch() {
   // row numbers on the page and the engine's own numbering are the same.
   const ready = ideas.map((idea) => idea.trim()).filter(Boolean).slice(0, MOST_IDEAS);
   const full = ideas.length >= MOST_IDEAS;
+  /*
+   * Every language a run will make, and the one each script is written in —
+   * the engine's own rule, repeated so the page counts the same videos the
+   * engine will make.
+   */
+  const wanted = pickLanguages(langs, langs[0] ?? LANGUAGES[0]);
+  const language = wanted[0];
+  const manyLangs = wanted.length > 1;
   const khmer = language === "Khmer";
-  const each = effortMinutes(seconds, khmer);
+
+  /** Tick a language on, or off — never all of them off. */
+  function toggleLanguage(one: string) {
+    const on = langs.includes(one);
+    if (on && langs.length === 1) return;
+    setLangs(on ? langs.filter((x) => x !== one) : [...langs, one]);
+  }
+  /*
+   * Minutes per idea, not per video.
+   *
+   * An extra language does not double it: the pictures are drawn once for
+   * the idea and shared, and only the narration happens again. A quarter of
+   * the first video's time is the honest figure for each one after it.
+   */
+  const each = effortMinutes(seconds, khmer) * (1 + (wanted.length - 1) * 0.25);
 
   useEffect(() => {
     getShortsConfig()
@@ -295,6 +353,10 @@ export default function Batch() {
         seconds,
         tone,
         language,
+        // Every language each idea should come out in. One is the batch
+        // this tab always ran; several make one video per language per
+        // idea, over one set of pictures. See languages.ts.
+        languages: wanted,
         voice: { key: voice, style: read, energy: 3, pace, mastering: "broadcast", speed },
         visuals: { style: imageStyle },
         transition: { name: transition, seconds: transSeconds },
@@ -306,6 +368,10 @@ export default function Batch() {
           colours: { highlight: capHighlight, text: capText },
         },
         music: { on: musicOn, volume: musicVolume, file: musicFile?.path },
+        // A folder of your own, one folder per video. The engine checks it
+        // before it starts, so a mistyped path costs nothing rather than a
+        // whole list of renders.
+        saveTo,
       });
       setJobId(id);
       const source = new EventSource(eventsUrl(id));
@@ -400,6 +466,7 @@ export default function Batch() {
       )}
 
       <Block
+        fold
         title="Video ideas"
         note={
           running
@@ -469,6 +536,11 @@ export default function Batch() {
                         : [
                             STATE_LABEL[state],
                             state === "rendering" && row?.scenes ? `${row.scenes} scenes` : "",
+                            // How many files this idea turned into, when it
+                            // was made in several languages.
+                            state === "done" && (row?.made ?? 0) > 1
+                              ? `${row!.made} languages`
+                              : "",
                             row?.title,
                           ]
                             .filter(Boolean)
@@ -509,8 +581,22 @@ export default function Batch() {
             </>
           ) : (
             <>
-              {ready.length} video{ready.length > 1 ? "s" : ""} at {lengthLabel(seconds)} each —
-              about {plannedScenes(seconds)} pictures apiece, so roughly{" "}
+              {manyLangs ? (
+                <>
+                  {ready.length} idea{ready.length > 1 ? "s" : ""} in {wanted.length} languages —{" "}
+                  <strong>
+                    {ready.length * wanted.length} video
+                    {ready.length * wanted.length > 1 ? "s" : ""}
+                  </strong>{" "}
+                  ({wanted.join(", ")}) at {lengthLabel(seconds)} each.
+                </>
+              ) : (
+                <>
+                  {ready.length} video{ready.length > 1 ? "s" : ""} at {lengthLabel(seconds)} each
+                </>
+              )}{" "}
+              — about {plannedScenes(seconds)} pictures per idea
+              {manyLangs ? ", drawn once and shared by its languages" : ""}, so roughly{" "}
               <strong>{spell(each * ready.length)}</strong> of rendering on this Mac. Each one
               lands in the Shorts library as it finishes, so you can start posting before the
               last one is done.
@@ -520,6 +606,7 @@ export default function Batch() {
       </Block>
 
       <Block
+        fold
         title="How they are made"
         note="Every video in the batch is made with these — the same voice, read, pictures, captions and music the Shorts tab is set to, so a batch sounds like the shorts made beside it."
       >
@@ -546,16 +633,30 @@ export default function Batch() {
               </select>
             </span>
           </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Language</span>
-            <span className="select-wrap">
-              <select value={language} onChange={(e) => setLanguage(e.target.value)}>
-                {LANGUAGES.map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-            </span>
-          </label>
+        </div>
+
+        {/*
+          * The languages every idea is made in. One control: tick two and
+          * each idea makes two videos, each with its own script and voice.
+          */}
+        <div className="field also-in">
+          <span>Languages</span>
+          <div className="chips">
+            {LANGUAGES.map((one) => {
+              const on = langs.includes(one);
+              return (
+                <button
+                  key={one}
+                  className={on ? "chip active" : "chip"}
+                  disabled={running}
+                  title={on && langs.length === 1 ? "A video has to be in some language" : undefined}
+                  onClick={() => toggleLanguage(one)}
+                >
+                  {one}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="shorts-row">
@@ -721,9 +822,12 @@ export default function Batch() {
             </span>
           </label>
         </div>
+
+        <SaveFolder value={saveTo} onChange={setSaveTo} disabled={running} />
       </Block>
 
       <Block
+        fold
         title="Make them"
         note="One video at a time, in order. An idea that fails is reported and the rest carry on — closing this tab does not stop the engine, but coming back shows the log from the beginning."
       >
@@ -735,7 +839,9 @@ export default function Batch() {
           >
             {running
               ? "Making them…"
-              : `Write & render ${ready.length || ""} video${ready.length === 1 ? "" : "s"}`}
+              : `Write & render ${ready.length * wanted.length || ""} video${
+                  ready.length * wanted.length === 1 ? "" : "s"
+                }`}
           </button>
           {running && jobId && (
             <button
@@ -777,6 +883,7 @@ export default function Batch() {
 
       {videos.length > 0 && (
         <Block
+          fold
           title="The videos"
           note="Each one is in the Shorts library too, with its script, pictures and spoken lines beside it."
           aside={<span className="count">{videos.length} made</span>}
@@ -785,10 +892,21 @@ export default function Batch() {
             {videos.map((video) => (
               <div className="batch-video" key={video.file}>
                 <video src={videoUrl(video.file)} controls playsInline preload="metadata" />
+                {/* Which language, when a run made the same idea in several
+                    — two files of one idea are otherwise indistinguishable
+                    until you play them. */}
+                {manyLangs && video.language && (
+                  <span className="lang-tag">{video.language}</span>
+                )}
                 <strong>{video.title}</strong>
                 <span className="hint muted" style={{ margin: 0 }}>
                   {video.seconds.toFixed(0)}s · {(video.bytes / 1e6).toFixed(1)} MB
                 </span>
+                {video.saved && (
+                  <span className="hint muted" style={{ margin: 0 }} title={video.saved}>
+                    Your copy: {video.saved.split("/").slice(-2).join("/")}
+                  </span>
+                )}
                 <button className="btn ghost tiny" onClick={() => save(video.file)}>
                   {isTauri() ? "Show in Finder" : "Download MP4"}
                 </button>
@@ -797,6 +915,14 @@ export default function Batch() {
           </div>
         </Block>
       )}
+
+      {/*
+        * The whole run, ready to go up. Each one keeps its own title and
+        * description — the batch is the thing that saves the time, so they
+        * are read down the page once and sent with one button.
+        */}
+      <Publish videos={videos} />
+      <Social videos={videos} />
     </>
   );
 }

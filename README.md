@@ -41,6 +41,18 @@ React UI  ──HTTP──▶  Python engine (127.0.0.1:8008)  ──▶  VoxCPM
 - **Commercial voice tuner** — see below.
 - **Share to Telegram and Messenger** — see
   [Sharing to a chat app](#sharing-to-a-chat-app).
+- **One short, several languages** — tick the languages you want and the short
+  comes out once per language, each with its own script, voice, captions,
+  title and hashtags, over one set of pictures. See
+  [One short in several languages](#one-short-in-several-languages).
+- **Publish to Facebook and TikTok** — neither has an upload API an individual
+  can reach, so the engine opens a browser window, you pick the account in it,
+  and it attaches, captions, schedules and posts for you. See
+  [Facebook and TikTok](#facebook-and-tiktok).
+- **Publish a short to YouTube** — connect a Google account once, then review
+  the title and description the script already carries and press upload. Send it
+  now, or hand it to YouTube with a time to go public — a batch can be spread a
+  day or a week apart. See [Publishing to YouTube](#publishing-to-youtube).
 - **48 kHz** output.
 - **Apache-2.0 model** — commercial use allowed.
 
@@ -366,6 +378,262 @@ falls back to revealing the file in Finder to drag.
 Both of these send audio off your machine, which is the one thing the engine
 otherwise never does.
 
+## One short in several languages
+
+On the **Shorts** page and on **Batch** there is one **Languages** control: a
+row of chips. Tick Khmer and English and the run makes two videos — a Khmer
+one and an English one — each with its own narration, captions, title, caption
+and hashtags. Tick one and it behaves exactly as it always did. At least one
+is always on, and six is the most a run will make.
+
+There is no separate "which language is the original" box, because it is not a
+decision worth making. The first language ticked is the one Claude writes from
+the idea; the others are that same script **said again** — same scenes, same
+order, same pictures, rewritten to sound native rather than translated.
+
+**Every script is written before anything is drawn**, and each gets its own tab
+above the Title field. So the English is there to read, correct and approve
+while changing it is free, instead of appearing for the first time in a
+finished video. The tab Claude wrote from the idea is marked `written`.
+
+Inside a tab, the narration, title, caption and hashtags are that language's
+own. Adding, removing or reordering a scene changes every language at once,
+and so does editing a picture prompt — the languages share one set of
+pictures, matched by scene number, so their scene lists have to stay in step.
+Speaking a line to hear it is per language too: a take you made on the English
+tab shows on the English tab.
+
+Ticking a new language on while a script is already written says it again in
+that language straight away. Ticking one off drops its script, so it cannot
+come back stale later.
+
+That sharing is the whole reason a second language is cheap. Drawing the
+pictures is about forty seconds of this Mac's GPU each and the bulk of a
+render, so a ten-scene short spends roughly seven minutes drawing and a couple
+of minutes speaking. Every language after the first costs only a retelling and
+its own narration — about a quarter of the first video's time.
+
+Each line is handed the seconds its original occupies and a budget for that
+many seconds at the new language's own pace, so the retold video comes out at
+about the same length instead of a third longer. The budget is guidance, never
+a cut: a scene's picture is held for exactly as long as its line takes, so a
+line that runs over makes the video slightly longer and never loses sync.
+
+A few things worth knowing:
+
+- **The hook and the call to action are retold as a hook and a call to
+  action**, not translated literally. The sentence that stops a scroll in
+  Khmer is usually not the sentence that stops one in English.
+- **The script you are looking at and the videos you want are separate.**
+  Write a Khmer script, then untick Khmer and tick only English, and you get
+  one English video retold from the Khmer words — not a Khmer video with an
+  English label.
+- **One language failing is its own.** If the English retelling is refused or
+  the voice engine drops out halfway through it, the Khmer video is still
+  made and the page says which language did not come out and why. A retelling
+  that fails while writing leaves the others alone, and the render tries that
+  one again on its own.
+- **What you approved is what gets rendered.** The scripts on the page travel
+  with the render, so an edit to the English tab is in the English video. The
+  engine only writes a retelling itself when it was sent none — a Batch run,
+  or an older page.
+- While a run is going, a row of pills shows where each language has got to:
+  writing it, rendering, done, or did not come out.
+- Each file remembers what it is spoken in, so the library, the result list
+  and the publish rows all label them — two cuts of one short are otherwise
+  impossible to tell apart without playing them.
+- **Opening one from the library opens all of them.** A short made in two
+  languages is two files; clicking either brings back both scripts in their
+  tabs, both sets of spoken lines, both videos, and ticks both chips. Each
+  file records the run that made it, which is what ties them together — a
+  batch numbers its videos the same way, so the ids alone could not.
+
+On **Batch** the same control applies to every idea, so ten ideas in two
+languages is twenty videos, with the pictures still drawn once per idea.
+
+## Publishing to YouTube
+
+Under a finished short — one on the **Shorts** page, or the whole run on
+**Batch** — there is a **Publish to YouTube** panel. Connect a Google account
+once, read the title and description it has already filled in, and press one
+button. A batch goes up one video after another.
+
+Nothing is written for you twice: the title, caption and hashtags come from the
+script the engine wrote for that exact video and saved beside it, so the fields
+start as the words that were already chosen for it. `#Shorts` is appended, and
+the tag list is capped at fifteen — past fifteen YouTube ignores every hashtag
+in a description, so going over throws away the ones that mattered.
+
+**Only YouTube.** Facebook and TikTok both require an app review before they
+will let an unaudited application post anything, which makes each of them a
+project rather than a button. Google lets someone upload to their own channel
+on the strength of their own sign-in.
+
+### How the sign-in works
+
+Authorization code + PKCE + a loopback redirect — the flow Google documents for
+a *Desktop app* client. Google's own page opens in your real browser; this app
+never draws a login form and never sees a password. The access token is kept in
+Rust and written to `<app data>/youtube-accounts/<id>.json` (mode `0600` on
+macOS); it never crosses into the window. Only two scopes are asked for:
+
+| Scope | For |
+| --- | --- |
+| `youtube.upload` | putting a video on your own channel — no Google review needed for that |
+| `youtube.readonly` | showing *which* channel it will land on; `youtube.upload` alone cannot read `channels.list?mine=true` |
+
+Several accounts can be connected at once, which is how one video reaches
+several channels: Google's account chooser is shown every time, so adding a
+second does not sign the first one out.
+
+### Sending it now, or at a time you choose
+
+**When** on the panel has two settings. *Now* is what it always did. *Schedule*
+hands the video to YouTube straight away and names the moment it should become
+public — YouTube holds it and publishes it itself, so this app does not have to
+be running, or even installed, when the time comes.
+
+Three things about `status.publishAt` shape how the panel behaves:
+
+- **It is only honoured on a private video.** YouTube's own documentation says
+  the field "can be set only if the video's privacy status is `private`". So
+  choosing *Schedule* takes **Who can see it** off the panel rather than leaving
+  a control that would be quietly ignored: a scheduled video is private, by
+  definition, until its time.
+- **A time in the past is not an error.** YouTube's rule is that "scheduling a
+  time in the past publishes the video immediately" — it does not refuse, it
+  posts. That is the one mistake worth catching twice: the panel will not let
+  the button be pressed with a time that has gone, and Rust checks the instant
+  again before the file is opened, failing that one video rather than publishing
+  it early.
+- **The time is sent as an instant, not as words.** What the page holds is a
+  local wall-clock time; it is turned into epoch milliseconds in the window,
+  where the clock and the time zone are, and into RFC 3339 in Rust. Nothing in
+  between has to agree about what time zone you are in.
+
+The date is picked from a calendar the app draws itself, and the time from an
+hour, a minute and AM or PM. That is not decoration: `<input
+type="datetime-local">` draws itself differently in every browser, puts the
+date parts in whatever order the machine's locale wants, and offers a 24-hour
+clock however the rest of the app reads. Days that have gone are greyed out,
+and on today so are the hours — the calendar will not offer a time it would
+then have to refuse.
+
+For a batch there is a second control, **Then**, which spreads the run out —
+an hour, half a day, a day, a week between one video and the next. The gaps are
+counted over the videos actually ticked, so unticking the third closes the gap
+instead of leaving a hole. A scheduled run that is due very soon says so: ten
+videos take longer to upload than ten minutes, and the ones that arrive after
+their moment are refused rather than published early.
+
+Once sent, each row says **Scheduled** and the date it turns public, and the
+footer says when the first and last of them go out.
+
+### The two things YouTube asks on every upload
+
+Both are sent on every insert rather than left to the channel's default, and
+both start switched on in the panel:
+
+| Switch | Field | What it does |
+| --- | --- | --- |
+| For kids | `status.selfDeclaredMadeForKids` | A declaration under COPPA. It also turns off the video's comments, its notifications to subscribers and its personalised ads. |
+| Made with AI | `status.containsSyntheticMedia` | Puts the "altered or synthetic content" label under the video. |
+
+They start on because that is what this app makes — videos for children,
+narrated by a synthetic voice over pictures a model drew — but they stay
+controls rather than constants, because each is a statement about the film
+and not a display setting. `madeForKids` is read-only and sending it does
+nothing; the declaration goes in `selfDeclaredMadeForKids`.
+
+`videos.list` does not reliably read `containsSyntheticMedia` back, so what
+the panel sent is the only record of it the app has. That is why a published
+row carries a pill for each thing it declared.
+
+### Setting up the Google client
+
+The app has to say which application is asking. Copy `.env.example` to `.env`
+and fill in `GOOGLE_CLIENT_ID` (and the `GOOGLE_CLIENT_SECRET` Google issues
+even for desktop clients — RFC 8252 §8.5 says it is not confidential in an
+installed app, and PKCE is what secures the flow). `.env.example` walks through
+making one in the Google Cloud console.
+
+`src-tauri/build.rs` compiles those two values in, because a packaged app has no
+`.env` beside it to read at runtime — the working directory of an app launched
+from Finder is not the project folder. A real environment variable of the same
+name wins, which is how CI passes them in as repository secrets. With neither,
+the panel says plainly that the build cannot reach YouTube rather than offering
+a button that fails.
+
+### One thing to expect on the first upload
+
+**While the Google Cloud project has not passed YouTube's API audit, YouTube
+forces every upload made through the API to `private`**, whatever privacy was
+asked for. The upload really worked and the video really is on the channel — it
+is just private. The panel reads the privacy back off YouTube's own answer and
+says so when the two differ, instead of claiming a video went out publicly when
+it did not. Switch it in YouTube Studio, or apply for the audit once.
+
+This does not affect scheduling: a scheduled video is meant to be private, and
+the publish time YouTube was given still stands.
+
+## Facebook and TikTok
+
+Under the YouTube panel there is a second one: **Publish to Facebook and
+TikTok**. It asks the same questions — what the caption says, now or at a
+time — and works in a visibly different way, which is why it is a separate
+panel rather than two more switches on the first.
+
+**Why a browser and not an API.** Google lets somebody upload to their own
+channel on the strength of their own sign-in. Neither of these two will: both
+gate uploading behind an app review with a business verification behind it.
+So the engine opens a real browser window and uses the page you would use.
+
+**The window is yours, and you sign in once.** It stays visible the whole
+time. Sign in in that window, and switch to the Page or the TikTok account you
+want to post as — this app never changes that for you.
+
+The session is then kept for good. Each platform gets its own browser profile
+under the engine's `data/accounts/`, which is ordinary storage rather than the
+scratch folder renders write to and delete, so nothing tidying up takes your
+login with it. The same browser is used every time, because opening a profile
+in a different one is how these sites decide to sign you out; a lock left
+behind by a browser that crashed is cleared rather than mistaken for a dead
+session; and "signed in" on the card is read from the platform's own session
+cookie, so it means what it says. The only thing that signs you out is
+**Forget** on the card.
+
+Press the button and it attaches the video, writes the caption, sets the
+schedule and posts, one video after another, with a log underneath saying what
+it is doing. You can stop it at any point. The caption is the title as its
+first line and the rest underneath, because neither platform has a title box;
+if it is too long for the platform, the middle goes and the hashtags stay.
+
+**It answers the questions for you.** Pressing Post is often not the last
+press: TikTok keeps checking a video for about ten minutes after it goes up,
+and if you press Post before that finishes it asks "Continue to post?" —
+Cancel, or Post now. Facebook has its own versions. The browser answers those
+and carries on, and the log says what it agreed to on your behalf. Only a
+short list of exact words is ever pressed, so "Discard" and "Delete" sitting
+in the same box are never touched.
+
+**It only says *done* when the site says so.** If the post goes through
+without any confirmation this can read, the row turns amber and says *check
+it* rather than done, with a picture of the page at that moment. Pressing the
+button is not the same as having posted, and the panel should not pretend
+otherwise.
+
+Scheduling is the platform's own, so it does not need this app running
+afterwards. Their windows differ — TikTok is generally about ten days,
+Facebook about a month, and both refuse anything in the next quarter of an
+hour — and the panel says so before the button rather than after.
+
+**When it breaks, and it will.** These are pages nobody here owns, and both
+companies rewrite them without notice. Nothing is written as one selector that
+has to work; each step is a list of ways to find its target, accessible roles
+and visible words first. When one fails, the panel names the step, keeps a
+screenshot of the page as it was, and leaves the browser open where it
+stopped — so the post can be finished by hand and the step fixed in a line.
+
 ## Responsible use
 
 Only clone voices you have permission to use — your own, or someone who has
@@ -454,6 +722,19 @@ delivered loudness and true peak; **Save WAV…** opens a native save dialog.
   samples, but it fails badly on Khmer (it returns repeated garbage), so the
   transcript field is optional and typed by hand instead.
 
+## Checks
+
+```
+npm test        src/shortsApi.test.mts — which library files are one short, and
+                the YouTube draft
+                src/clock.test.mts — the publish-time arithmetic: local time
+                that never touches UTC, midnight and noon on a twelve-hour
+                clock, and the shape of a month's grid
+npm run build   tsc, then vite
+```
+
+The engine beside this app has its own: `npm run check` in `shorts-studio`.
+
 ## Project layout
 
 ```
@@ -461,7 +742,19 @@ src/
   App.tsx             the interface, including first-run engine setup
   engine.ts           client for the Python engine (HTTP)
   install.ts          client for the Rust side: install / start the engine
+src/Block.tsx         one card, foldable; every section on a page is one
+src/Publish.tsx       the Publish to YouTube panel (Shorts and Batch)
+src/Social.tsx        the Facebook and TikTok panel, posted through a browser
+src/socialApi.ts      client for the engine's browser-driven posting
+src/panelBits.ts      the few things both publishing panels share
+src/When.tsx          the calendar and the twelve-hour clock, for scheduling
+src/clock.ts          the date maths behind it, kept apart so it can be tested
+src/youtube.ts        client for the Rust side: accounts, upload, the draft
 src-tauri/src/lib.rs  finds, installs, starts and stops the engine; saves clips
+src-tauri/src/youtube/
+  oauth.rs            Google sign-in: PKCE, the loopback redirect, refreshing
+  api.rs              channels.list and the resumable upload
+  store.rs            where connected accounts are kept
 python/
   server.py           FastAPI engine: /health, /voices, /tts, /audio, /tuner, /export
   share.py            re-encodes a clip for Telegram (Opus) or Messenger (AAC)

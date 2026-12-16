@@ -16,6 +16,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
+import { Publish } from "./Publish";
+import { Social } from "./Social";
+import { SaveFolder } from "./SaveFolder";
 import { Preview } from "./Preview";
 import {
   deleteShort,
@@ -25,12 +28,17 @@ import {
   getShorts,
   getShortsConfig,
   research,
+  sameShort,
+  sayAgain,
   startRender,
   startSceneImage,
   startSceneImages,
   startSceneVoice,
   cancelJob,
+  pickLanguages,
   uploadFile,
+  type LanguageSet,
+  type LanguageStep,
   type SceneTake,
   sceneUrl,
   type SceneShot,
@@ -172,6 +180,26 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
   return [value, keep];
 }
 
+/**
+ * What the languages list starts as, for somebody who already had one chosen.
+ *
+ * The single Language box became a list of them. Reading the old setting as
+ * the first entry means a choice made before this existed is still the same
+ * choice afterwards, instead of silently reverting to the default.
+ */
+function firstLanguages(older: string): string[] {
+  try {
+    const before = localStorage.getItem(`shorts.${older}`);
+    if (before !== null) {
+      const one = JSON.parse(before) as string;
+      if (typeof one === "string" && one.trim()) return [one];
+    }
+  } catch {
+    /* storage off: the default below is fine */
+  }
+  return [LANGUAGES[0]];
+}
+
 /** The settings a finished video was made with, in one line. */
 function madeWith(video: ShortVideo): string {
   const r = video.request;
@@ -217,9 +245,45 @@ export default function Shorts() {
   const [idea, setIdea] = useState("");
   const [seconds, setSeconds] = useKept("seconds", 45);
   const [tone, setTone] = useKept("tone", TONES[0]);
-  const [language, setLanguage] = useKept("language", LANGUAGES[0]);
-  const [script, setScript] = useState<Script | null>(null);
+  /*
+   * Every language this short is made in.
+   *
+   * One control, not two: pick Khmer and English and two videos come out, a
+   * Khmer one and an English one, each with its own script, voice, captions,
+   * title and hashtags.
+   *
+   * Underneath, the first one picked is the one Claude writes from the idea
+   * and the rest are that same script said again — same scenes, same
+   * pictures. That is an implementation detail and deliberately not a
+   * control: writing each one from scratch would mean a second set of
+   * pictures to draw, about forty seconds of GPU each, for two videos that
+   * are no longer the same video.
+   */
+  const [langs, setLangs] = useKept<string[]>("langs", firstLanguages("language"));
+  /*
+   * What the script on the page is actually written in.
+   *
+   * Not the same as the first ticked language, and the difference matters:
+   * write a Khmer script, then untick Khmer and tick only English, and the
+   * run should retell the Khmer script into English rather than render the
+   * Khmer words under an English label. Set when a script is written and
+   * when one is loaded back, so it always describes the words on screen.
+   */
+  const [scriptLang, setScriptLang] = useState("");
+  /*
+   * One script per language, keyed by language name.
+   *
+   * Not one script and a promise to translate it later. Every language is
+   * written before anything is rendered, so each can be read and fixed
+   * first — a retelling nobody can see is a retelling nobody can correct,
+   * and correcting it after the render means rendering twice.
+   */
+  const [byLang, setByLang] = useState<Record<string, Script>>({});
+  /** Which language's script is on screen. */
+  const [showing, setShowing] = useState("");
   const [writing, setWriting] = useState(false);
+  /** Which language is being said again right now, while writing. */
+  const [saying, setSaying] = useState("");
 
   const [voice, setVoice] = useKept("voice", "female");
   /*
@@ -248,6 +312,9 @@ export default function Shorts() {
   const [capText, setCapText] = useKept("capText", "#FFFFFF");
   const [musicOn, setMusicOn] = useKept("musicOn", true);
   const [musicVolume, setMusicVolume] = useKept("musicLevel", 0.2);
+  // The same key the Batch tab uses: one folder, set once, whichever tab
+  // the videos are made from.
+  const [saveTo, setSaveTo] = useKept("saveTo", "");
   /*
    * A track of your own.
    *
@@ -283,7 +350,15 @@ export default function Shorts() {
    * a name said wrong, a read that is too flat — before committing to the
    * whole video.
    */
-  const [takes, setTakes] = useState<SceneTake[]>([]);
+  /*
+   * Lines already spoken, with the language each was spoken in.
+   *
+   * The language matters now that a short has a script per language: a take
+   * of the English line under the Khmer words would be a lie about what has
+   * been heard. The engine matches a take on its text, so it was never at
+   * risk of using the wrong one — only the page was at risk of showing it.
+   */
+  const [takes, setTakes] = useState<(SceneTake & { lang?: string })[]>([]);
   const [speaking, setSpeaking] = useState<number | null>(null);
   /*
    * Drawing has its own log and its own bar.
@@ -316,7 +391,24 @@ export default function Shorts() {
   const [freshVoice, setFreshVoice] = useState(false);
   const [progress, setProgress] = useState(0);
   const [lines, setLines] = useState<string[]>([]);
-  const [video, setVideo] = useState<ShortVideo | null>(null);
+  /*
+   * The finished videos, one per language, newest run only.
+   *
+   * A list rather than one video because a run can now make several. With
+   * one language it holds one, which is the page it always was.
+   */
+  const [made, setMade] = useState<ShortVideo[]>([]);
+  /** Where each language has got to while a run is going. */
+  const [langSteps, setLangSteps] = useState<LanguageStep[]>([]);
+  /*
+   * The languages this run was started with.
+   *
+   * Taken once, when the button is pressed, rather than read off the
+   * controls as it goes: the Language box stays live during a render, and a
+   * list that re-labelled itself halfway through would name the wrong
+   * language beside a finished video.
+   */
+  const [runLangs, setRunLangs] = useState<string[]>([]);
   const [library, setLibrary] = useState<ShortVideo[]>([]);
   const logRef = useRef<HTMLPreElement>(null);
   const imgLogRef = useRef<HTMLPreElement>(null);
@@ -373,13 +465,86 @@ export default function Shorts() {
   const voices: ShortsVoice[] = config?.voice.voices ?? [];
   const groups = [...new Set(voices.map((v) => v.group))];
   const blocked = !!config && (!config.ffmpeg.ok || !config.voice.ok || !config.claude.ok);
+
+  /*
+   * Every language this run will make, and the one the script is written in.
+   *
+   * Run through the engine's own rule so the page counts the same videos the
+   * engine will make, and so a list that somehow holds a language twice does
+   * not render it twice.
+   */
+  // The language to write a new script in: the first one ticked.
+  const writeIn = langs[0] ?? LANGUAGES[0];
+  // What the script in hand is in — falling back to the one a new script
+  // would be written in, for before there is a script at all.
+  const spokenIn = scriptLang || writeIn;
+  const wanted = pickLanguages(langs, spokenIn);
+  const manyLangs = wanted.length > 1;
+  /** The languages that have a script, in the order the page shows them. */
+  const written = wanted.filter((one) => byLang[one]);
+  /*
+   * The language actually on screen.
+   *
+   * Not simply what was last clicked: a language can stop being wanted
+   * while its tab is open — untick Khmer after writing a Khmer script and
+   * only the English is being made. Showing the Khmer words then would be
+   * showing a script that is not going to be rendered.
+   */
+  const shown = written.includes(showing) ? showing : (written[0] ?? "");
+  /** The script on screen. */
+  const script: Script | null = byLang[shown] ?? null;
+
   const runtime = script ? estimateSeconds(script) : 0;
   // Pictures belong to the script they were drawn for. A rewritten script has
   // different scenes, so showing the old pictures beside it would be a lie.
   const ready = !!script && shots.length === script.scenes.length;
   const shotFor = new Map(shots.map((shot) => [shot.index, shot]));
-  const takeFor = new Map(takes.map((take) => [take.index, take]));
-  const khmerScript = /[ក-៿]/.test(language) || /khmer/i.test(language);
+  // Only the takes spoken for the language on screen. One from another
+  // language is still kept — switching back to that tab shows it again.
+  const takeFor = new Map(
+    takes.filter((take) => !take.lang || take.lang === shown).map((take) => [take.index, take]),
+  );
+  const khmerScript = /[ក-៿]/.test(writeIn) || /khmer/i.test(writeIn);
+
+  /**
+   * Tick a language on, or off — never all of them off.
+   *
+   * Ticking one on while a script is already written says that script again
+   * in the new language straight away, rather than leaving a tab missing
+   * until the render. Ticking one off drops its script, so it cannot come
+   * back stale when the language is ticked on again later.
+   */
+  function toggleLanguage(one: string) {
+    const on = langs.includes(one);
+    if (on && langs.length === 1) return;
+    const next = on ? langs.filter((x) => x !== one) : [...langs, one];
+    setLangs(next);
+    if (on) {
+      setByLang((was) => {
+        const { [one]: gone, ...rest } = was;
+        return rest;
+      });
+      if (shown === one) setShowing(next.find((x) => byLang[x]) ?? "");
+      return;
+    }
+    const source = byLang[spokenIn];
+    if (!source || one === spokenIn) return;
+    void (async () => {
+      setSaying(one);
+      try {
+        const said = await sayAgain(source, spokenIn, one);
+        setByLang((was) => ({ ...was, [one]: said }));
+      } catch (e) {
+        setError(
+          `The ${one} version could not be written: ` +
+            `${e instanceof Error ? e.message : String(e)}. ` +
+            `The render will try it again on its own.`,
+        );
+      } finally {
+        setSaying("");
+      }
+    })();
+  }
 
   async function run<T>(job: () => Promise<T>, busy: (on: boolean) => void, after?: (r: T) => void) {
     setError("");
@@ -394,21 +559,53 @@ export default function Shorts() {
     }
   }
 
+  /** Change the script on screen, leaving the other languages alone. */
+  function setScript(next: Script) {
+    setByLang((was) => ({ ...was, [shown]: next }));
+  }
+
+  /**
+   * Change every language's script the same way.
+   *
+   * For anything structural — a scene added, removed or moved. The languages
+   * share one set of pictures, matched by scene number, so the moment their
+   * scene lists differ a picture lands under the wrong words in one of them.
+   */
+  function setEvery(change: (one: Script) => Script) {
+    setByLang((was) =>
+      Object.fromEntries(Object.entries(was).map(([name, one]) => [name, change(one)])),
+    );
+  }
+
   function patchScene(index: number, patch: Partial<Scene>) {
     if (!script) return;
-    setScript({
-      ...script,
-      scenes: script.scenes.map((s, i) => (i === index ? { ...s, ...patch } : s)),
-    });
+    const { imagePrompt, ...words } = patch;
+    // What is said is this language's own; what is drawn is shared by all of
+    // them, so editing a picture prompt in the English changes the Khmer too
+    // — they are the same picture.
+    if (Object.keys(words).length) {
+      setScript({
+        ...script,
+        scenes: script.scenes.map((s, i) => (i === index ? { ...s, ...words } : s)),
+      });
+    }
+    if (imagePrompt !== undefined) {
+      setEvery((one) => ({
+        ...one,
+        scenes: one.scenes.map((s, i) => (i === index ? { ...s, imagePrompt } : s)),
+      }));
+    }
   }
 
   function moveScene(index: number, by: number) {
     if (!script) return;
     const target = index + by;
     if (target < 0 || target >= script.scenes.length) return;
-    const scenes = [...script.scenes];
-    [scenes[index], scenes[target]] = [scenes[target], scenes[index]];
-    setScript({ ...script, scenes });
+    setEvery((one) => {
+      const scenes = [...one.scenes];
+      [scenes[index], scenes[target]] = [scenes[target], scenes[index]];
+      return { ...one, scenes };
+    });
     // The picture and the spoken line belong to the scene, not to the slot,
     // so they move with it. Without this, reordering two scenes would swap
     // their words and leave their pictures behind.
@@ -427,7 +624,7 @@ export default function Shorts() {
   /** Remove a scene, and the picture and spoken line that were its own. */
   function dropScene(index: number) {
     if (!script || script.scenes.length <= 1) return;
-    setScript({ ...script, scenes: script.scenes.filter((_, j) => j !== index) });
+    setEvery((one) => ({ ...one, scenes: one.scenes.filter((_, j) => j !== index) }));
     const after = <T extends { index: number }>(list: T[]) =>
       list
         .filter((item) => item.index !== index)
@@ -447,9 +644,11 @@ export default function Shorts() {
     const tick = async () => {
       try {
         const videos = await getShorts();
-        const made = videos.find((v) => v.id === jobId);
-        if (made) {
-          setVideo(made);
+        // A run of several languages numbers its videos after the job, so
+        // what is watched for is the job's whole family, not one id.
+        const mine = videos.filter((v) => v.id === jobId || v.id.startsWith(`${jobId}-`));
+        if (mine.length) {
+          setMade(mine.sort((a, b) => a.id.localeCompare(b.id)));
           setLibrary(videos);
           setProgress(1);
           setRendering(false);
@@ -479,16 +678,59 @@ export default function Shorts() {
    * video. The takes would sort themselves out, because a take is matched on
    * its words and the words changed; the pictures would not.
    */
-  function startFresh(written: Script) {
-    setScript(written);
+  function startFresh(first: Script, inLanguage: string) {
+    setByLang({ [inLanguage]: first });
+    setShowing(inLanguage);
+    setScriptLang(inLanguage);
     setShots([]);
     setTakes([]);
     setProject("");
-    setVideo(null);
+    setMade([]);
+    setLangSteps([]);
+    setRunLangs([]);
     setImgLines([]);
     setImgProgress(0);
     setLines([]);
     setProgress(0);
+  }
+
+  /**
+   * Write the script, then say it again in every other language chosen.
+   *
+   * All of it before a single picture is drawn, so every language can be
+   * read, corrected and approved while changing one costs nothing. Each
+   * retelling lands on the page as it arrives rather than at the end — on
+   * four languages that is four separate waits, and watching them come in
+   * is the difference between slow and broken.
+   */
+  async function onWrite() {
+    setError("");
+    setWriting(true);
+    setSaying("");
+    try {
+      const first = await writeScript(idea, seconds, tone, writeIn);
+      startFresh(first, writeIn);
+      for (const also of wanted.filter((one) => one !== writeIn)) {
+        setSaying(also);
+        try {
+          const said = await sayAgain(first, writeIn, also);
+          setByLang((was) => ({ ...was, [also]: said }));
+        } catch (e) {
+          // One language failing is its own: the ones already written stay,
+          // and the render falls back to saying this one itself.
+          setError(
+            `The ${also} version could not be written: ` +
+              `${e instanceof Error ? e.message : String(e)}. ` +
+              `The render will try it again on its own.`,
+          );
+        }
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaying("");
+      setWriting(false);
+    }
   }
 
   async function onImages() {
@@ -594,7 +836,10 @@ export default function Shorts() {
       const source = new EventSource(eventsUrl(jobId));
       source.addEventListener("done", (e) => {
         const take = JSON.parse((e as MessageEvent).data) as SceneTake;
-        setTakes((prev) => [...prev.filter((t) => t.index !== index), take]);
+        setTakes((prev) => [
+          ...prev.filter((t) => !(t.index === index && (t.lang ?? shown) === shown)),
+          { ...take, lang: shown },
+        ]);
         setSpeaking(null);
         source.close();
       });
@@ -622,15 +867,51 @@ export default function Shorts() {
    * is already made and is reused.
    */
   function open(item: ShortVideo) {
-    setVideo(item);
+    /*
+     * Every language of this short, not only the file that was clicked.
+     *
+     * A short made in Khmer and English is two files in the library. Opening
+     * the English one and getting only the English back is how a short comes
+     * home with half of itself missing — the Khmer script, its spoken lines
+     * and its video all still on disk and all out of reach.
+     */
+    const sisters = sameShort(item, library);
+    setMade([...sisters].sort((a, b) => a.id.localeCompare(b.id)));
+    setLangSteps([]);
     setError("");
+    // What this one's words are in, so rendering it again in another
+    // language retells from the right source. Older videos recorded no
+    // language; then the controls are all there is to go on.
+    setScriptLang(item.language ?? item.request?.language ?? "");
     setLines([]);
     setProgress(0);
     const made = item.request;
-    if (made?.script) setScript(made.script);
+    if (made?.script) {
+      const was = item.language ?? made.language ?? writeIn;
+      // One tab per language that is on disk, each with the script it was
+      // actually rendered from.
+      const back: Record<string, Script> = {};
+      for (const one of sisters) {
+        const script = one.request?.script;
+        if (!script) continue;
+        back[one.language ?? one.request?.language ?? was] = script;
+      }
+      setByLang(Object.keys(back).length ? back : { [was]: made.script });
+      setShowing(was);
+      // And the chips, so the languages ticked are the ones this short is
+      // actually in — otherwise rendering it again quietly drops one.
+      const inThere = sisters.map((one) => one.language).filter((x): x is string => !!x);
+      if (inThere.length) setLangs(inThere);
+    }
     setProject(item.project ?? "");
     setShots(item.shots ?? []);
-    setTakes(item.takes ?? []);
+    // Every language's takes, each marked with the language it was spoken
+    // in, so switching tabs shows that tab's own lines.
+    setTakes(
+      sisters.flatMap((one) =>
+        (one.takes ?? []).map((take) => ({ ...take, lang: one.language ?? undefined })),
+      ),
+    );
     setFreshVoice(false);
     if (made?.voice) {
       setVoice(made.voice.key);
@@ -660,11 +941,22 @@ export default function Shorts() {
     setError("");
     setLines([]);
     setProgress(0);
-    setVideo(null);
+    setMade([]);
+    setLangSteps([]);
+    setRunLangs(wanted);
     setRendering(true);
     try {
       const { jobId } = await startRender({
         script,
+        // What the script on the page is written in, and every language a
+        // video is wanted in. They are separate questions: a Khmer script
+        // can be asked for in English alone. See languages.ts.
+        language: spokenIn,
+        languages: wanted,
+        // The scripts themselves, as they are on the page — read, and
+        // possibly edited. The engine uses these rather than saying it
+        // again itself, so what was approved is what gets rendered.
+        scripts: written.map((name) => ({ language: name, script: byLang[name] })),
         voice: { key: voice, style: read, energy: 3, pace, mastering: "broadcast", speed },
         visuals: { style: imageStyle },
         transition: { name: transition, seconds: transSeconds },
@@ -676,6 +968,9 @@ export default function Shorts() {
           colours: { highlight: capHighlight, text: capText },
         },
         music: { on: musicOn, volume: musicVolume, file: musicFile?.path },
+        // A folder of your own, with this video's title on it. Checked before
+        // the render starts, so a mistyped path is not found twenty minutes in.
+        saveTo,
         // The pictures that were looked at and kept. Without them the engine
         // would draw its own, which is the old one-button behaviour.
         // Whatever has been drawn, in scene order, with a gap where nothing
@@ -702,7 +997,16 @@ export default function Shorts() {
       source.addEventListener("step", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as Partial<SceneShot> & {
           project?: string;
+          language?: LanguageStep;
         };
+        // Which language is being made, when there is more than one.
+        if (data.language) {
+          setLangSteps((was) => {
+            const rest = was.filter((one) => one.index !== data.language!.index);
+            return [...rest, data.language!].sort((a, b) => a.index - b.index);
+          });
+          return;
+        }
         if (data.project && !data.name) {
           setProject(data.project);
           return;
@@ -711,7 +1015,13 @@ export default function Shorts() {
         setShots((prev) => [...prev.filter((s) => s.index !== shot.index), shot]);
       });
       source.addEventListener("done", (e) => {
-        setVideo(JSON.parse((e as MessageEvent).data) as ShortVideo);
+        const set = JSON.parse((e as MessageEvent).data) as LanguageSet;
+        setMade(set.videos ?? []);
+        // A language that did not come out is said once, plainly, rather
+        // than leaving a gap the page never explains.
+        if (set.failed?.length) {
+          setError(set.failed.map((one) => `${one.language}: ${one.why}`).join(" · "));
+        }
         setProgress(1);
         setRendering(false);
         source.close();
@@ -778,6 +1088,7 @@ export default function Shorts() {
 
       {/* ── 1 ───────────────────────────────────────────────────────────── */}
       <Block
+        fold
         title="Find a niche"
         note="Optional — Claude suggests niches and specific video ideas for them. Skip it if you already know what to make."
       >
@@ -847,6 +1158,7 @@ export default function Shorts() {
 
       {/* ── 2 ───────────────────────────────────────────────────────────── */}
       <Block
+        fold
         title="Voice, visuals & captions"
         note="The voice list is this app's own — built-in voices and anything you have cloned. A directed read performs each scene, which is livelier but lets the voice drift a little between them; undirected is steadier and flatter."
       >
@@ -1087,10 +1399,13 @@ export default function Shorts() {
           mastered at. 20% is 14 dB under while a line is being spoken — a bed you hear without
           listening for it — and it comes back up in the gaps on its own.
         </p>
+
+        <SaveFolder value={saveTo} onChange={setSaveTo} disabled={rendering} />
       </Block>
 
       {/* ── 3 ───────────────────────────────────────────────────────────── */}
       <Block
+        fold
         title="Script"
         note="Claude writes the first draft and cuts each line into caption-sized pieces. Everything here is yours to edit."
         aside={
@@ -1135,23 +1450,54 @@ export default function Shorts() {
               </select>
             </span>
           </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Language</span>
-            <span className="select-wrap">
-              <select value={language} onChange={(e) => setLanguage(e.target.value)}>
-                {LANGUAGES.map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-            </span>
-          </label>
           <button
             className="btn primary"
             disabled={writing || !idea.trim()}
-            onClick={() => run(() => writeScript(idea, seconds, tone, language), setWriting, startFresh)}
+            onClick={onWrite}
           >
-            {writing ? "Writing…" : script ? "Rewrite" : "Write script"}
+            {saying
+              ? `Saying it in ${saying}…`
+              : writing
+                ? "Writing…"
+                : script
+                  ? manyLangs
+                    ? `Rewrite ${wanted.length}`
+                    : "Rewrite"
+                  : manyLangs
+                    ? `Write ${wanted.length} scripts`
+                    : "Write script"}
           </button>
+        </div>
+
+        {/*
+          * The languages this short is made in. One control: tick two and
+          * two videos come out, each with its own script and voice.
+          *
+          * Chips rather than a list you can multi-select, because every
+          * option is visible and one tap changes one of them — a
+          * `<select multiple>` hides how many are on and loses the lot to a
+          * stray click.
+          */}
+        <div className="field also-in">
+          <span>Languages</span>
+          <div className="chips">
+            {LANGUAGES.map((one) => {
+              const on = langs.includes(one);
+              return (
+                <button
+                  key={one}
+                  className={on ? "chip active" : "chip"}
+                  disabled={rendering}
+                  // The last one on cannot be turned off: a short with no
+                  // language is nothing the engine can make.
+                  title={on && langs.length === 1 ? "A video has to be in some language" : undefined}
+                  onClick={() => toggleLanguage(one)}
+                >
+                  {one}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/*
@@ -1179,10 +1525,55 @@ export default function Shorts() {
                 " A script this long is written in parts, which takes a few minutes of its own."}
             </>
           )}
+          {/*
+            * What picking more than one language actually gets you, and what
+            * it costs. Said here because "two videos" sounds like twice the
+            * wait and it is not — the pictures, which are most of the wait,
+            * are drawn once and shared.
+            */}
+          {manyLangs && (
+            <>
+              {" "}
+              <strong>
+                {wanted.length} videos: {wanted.join(", ")}.
+              </strong>{" "}
+              Each has its own script, voice, captions, title and hashtags. They share one set
+              of pictures, so every language after the first costs only its own narration — a
+              few minutes, not another full render. Every script is written before anything is
+              drawn — switch between them below and fix whatever you want.
+            </>
+          )}
         </p>
 
         {script && (
           <>
+            {/*
+              * One tab per language, so every script can be read and fixed
+              * before a picture is drawn. The narration, title, caption and
+              * hashtags are each language's own; the picture prompts and the
+              * scene list are shared, because the pictures are.
+              */}
+            {written.length > 1 && (
+              <div className="lang-tabs">
+                {written.map((one) => (
+                  <button
+                    key={one}
+                    className={one === shown ? "lang-tab on" : "lang-tab"}
+                    onClick={() => setShowing(one)}
+                  >
+                    {one}
+                    {one === spokenIn && <i>written</i>}
+                  </button>
+                ))}
+                {saying && (
+                  <span className="lang-tab waiting">
+                    {saying}
+                    <i>writing…</i>
+                  </span>
+                )}
+              </div>
+            )}
+
             <label className="field">
               <span>Title</span>
               <input
@@ -1418,6 +1809,7 @@ export default function Shorts() {
 
       {/* ── 4 ───────────────────────────────────────────────────────────── */}
       <Block
+        fold
         title="Render"
         note={
           ready
@@ -1433,7 +1825,13 @@ export default function Shorts() {
             onClick={onRender}
             disabled={!script || rendering || drawing || blocked}
           >
-            {rendering ? "Rendering…" : ready ? "Generate the video" : "Make the video"}
+            {rendering
+              ? "Rendering…"
+              : manyLangs
+                ? `Make ${wanted.length} videos`
+                : ready
+                  ? "Generate the video"
+                  : "Make the video"}
           </button>
           <label className="switch" style={{ marginLeft: 4 }}>
             <input
@@ -1464,58 +1862,152 @@ export default function Shorts() {
           )}
         </div>
 
+        {/*
+          * Which language is being made, while several are.
+          *
+          * A run of three is three renders back to back, and without this
+          * the log is the only clue which one the bar belongs to.
+          */}
+        {runLangs.length > 1 && (rendering || langSteps.length > 0) && (
+          <div className="lang-run">
+            {runLangs.map((name, i) => {
+              const at = langSteps.find((one) => one.index === i);
+              const state = at?.state ?? "waiting";
+              return (
+                <span key={name} className={`lang-at ${state}`} title={at?.why}>
+                  <i />
+                  {name}
+                  <em>
+                    {state === "saying"
+                      ? "writing it"
+                      : state === "rendering"
+                        ? "rendering"
+                        : state === "done"
+                          ? "done"
+                          : state === "failed"
+                            ? "did not come out"
+                            : "waiting"}
+                  </em>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
         {lines.length > 0 && (
           <pre className="setup-log" ref={logRef}>
             {lines.join("\n")}
           </pre>
         )}
 
-        {video && (
-          <div className="short-result">
-            <video src={videoUrl(video.file)} controls playsInline />
+        {/* Side by side once there is more than one. Stacked, two full-size
+            players are most of a screen and three are a scroll. */}
+        <div className={made.length > 1 ? "short-results side-by-side" : "short-results"}>
+        {made.map((one) => (
+          <div className="short-result" key={one.id}>
+            <video src={videoUrl(one.file)} controls playsInline />
             <div className="short-side">
-              <strong>{video.title}</strong>
+              {/* Which language this file is, when there is more than one to
+                  tell apart. One on its own needs no label. */}
+              {made.length > 1 && one.language && (
+                <span className="lang-tag">{one.language}</span>
+              )}
+              <strong>{one.title}</strong>
               <span className="hint muted" style={{ margin: 0 }}>
-                {video.seconds.toFixed(1)}s · {(video.bytes / 1e6).toFixed(1)} MB · 1080×1920
+                {one.seconds.toFixed(1)}s · {(one.bytes / 1e6).toFixed(1)} MB · 1080×1920
               </span>
+              {one.saved && (
+                <span className="hint muted" style={{ margin: 0 }}>
+                  Your copy is in <code>{one.saved}</code>
+                </span>
+              )}
               {/*
                 * What it was made with, read back from the file the engine
                 * saved beside the video. Six months from now "which voice was
                 * that one?" has an answer, and a video worth repeating can be
                 * repeated.
                 */}
-              {madeWith(video) && <span className="made-with">{madeWith(video)}</span>}
-              <button className="btn ghost tiny" onClick={() => saveFile(video.file, setError)}>
+              {madeWith(one) && <span className="made-with">{madeWith(one)}</span>}
+              <button className="btn ghost tiny" onClick={() => saveFile(one.file, setError)}>
                 {isTauri() ? "Show the MP4 in Finder" : "Download MP4"}
               </button>
-              <button className="btn ghost tiny" onClick={() => saveFile(video.srt, setError)}>
+              <button className="btn ghost tiny" onClick={() => saveFile(one.srt, setError)}>
                 {isTauri() ? "Show the .srt in Finder" : "Download .srt"}
               </button>
             </div>
           </div>
-        )}
+        ))}
+        </div>
       </Block>
+
+      {/*
+        * Publishing, under the video it is about. Only once there is one: a
+        * panel asking which account to post to, with nothing to post, is
+        * noise on a page that is already long.
+        */}
+      {made.length > 0 && <Publish videos={made} />}
+      {/*
+        * And the two that have no API worth having, in their own panel
+        * because they work in a visibly different way — a browser window you
+        * watch — and one button that did both would be a lie about that.
+        */}
+      {made.length > 0 && <Social videos={made} />}
 
       {library.length > 0 && (
         <Block
+          fold
           title="Library"
           note="Everything rendered on this machine, newest first. Open one and it comes back as it was made — script, pictures and spoken lines in their scenes — so changing one thing and rendering again only costs that one thing."
         >
           <div className="takes">
             {library.map((item) => (
-              <div key={item.id} className={video?.id === item.id ? "take active" : "take"}>
+              <div
+                key={item.id}
+                className={made.some((one) => one.id === item.id) ? "take active" : "take"}
+              >
                 <button className="take-main" onClick={() => open(item)}>
-                  <span className="take-text">{item.title}</span>
+                  <span className="take-text">
+                    {item.title}
+                    {/* Which language, and how many sisters it has. Two cuts
+                        of one short sit side by side here under titles in
+                        different languages, which looks like two unrelated
+                        videos until they are labelled. */}
+                    {item.language && <i className="yt-lang">{item.language}</i>}
+                  </span>
                   <span className="take-meta">
                     {new Date(item.created).toLocaleString()} · {item.seconds.toFixed(0)}s ·{" "}
                     {(item.bytes / 1e6).toFixed(1)} MB
+                    {(() => {
+                      const others = sameShort(item, library).length - 1;
+                      return others > 0
+                        ? ` · opens with ${others} more language${others > 1 ? "s" : ""}`
+                        : "";
+                    })()}
                   </span>
                 </button>
                 {item.request?.script && (
                   <button
                     className="take-drop"
                     title="Load this script into the editor"
-                    onClick={() => setScript(item.request!.script)}
+                    onClick={() => {
+                      // The script only — every language of it, if it has
+                      // sisters, so a rewrite starts from the whole short.
+                      const family = sameShort(item, library);
+                      const was = item.language ?? item.request!.language ?? writeIn;
+                      const back: Record<string, Script> = {};
+                      for (const one of family) {
+                        if (one.request?.script) {
+                          back[one.language ?? one.request.language ?? was] = one.request.script;
+                        }
+                      }
+                      setByLang(Object.keys(back).length ? back : { [was]: item.request!.script });
+                      setShowing(was);
+                      setScriptLang(was);
+                      const inThere = family
+                        .map((one) => one.language)
+                        .filter((x): x is string => !!x);
+                      if (inThere.length) setLangs(inThere);
+                    }}
                   >
                     ⤒
                   </button>
@@ -1525,7 +2017,7 @@ export default function Shorts() {
                   title="Delete this video"
                   onClick={async () => {
                     await deleteShort(item.id).catch(() => undefined);
-                    if (video?.id === item.id) setVideo(null);
+                    setMade((was) => was.filter((one) => one.id !== item.id));
                     refreshLibrary();
                   }}
                 >

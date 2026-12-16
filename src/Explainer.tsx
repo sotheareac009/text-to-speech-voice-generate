@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
+import { DEFAULT_THEME, LessonColours, type LessonTheme } from "./LessonColours";
 import {
   cancelJob,
   eventsUrl,
@@ -37,6 +38,34 @@ import {
 } from "./shortsApi";
 
 const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese"];
+
+/**
+ * The pace dial, the same numbers the engine reads — see
+ * shorts-studio/server/explainer/pace.ts.
+ *
+ * It was three words, and three words is the wrong shape: "fast" is a long
+ * way from "normal", and someone who wants a little brisker than normal had
+ * nowhere to go. 1 is the style's own rhythm.
+ */
+const SLOWEST = 0.7;
+const QUICKEST = 1.3;
+
+/** What the dial does, said where the dial is. */
+function paceLabel(value: number): string {
+  if (value <= 0.75) return "much slower";
+  if (value < 0.95) return "slower";
+  if (value <= 1.05) return "the style's own rhythm";
+  if (value < 1.25) return "brisker";
+  return "much brisker";
+}
+
+/** Briefs saved before the slider existed hold one of the three words. */
+const paceNumber = (pace: unknown): number => {
+  if (typeof pace === "number" && Number.isFinite(pace)) {
+    return Math.min(QUICKEST, Math.max(SLOWEST, pace));
+  }
+  return pace === "slow" ? 0.8 : pace === "fast" ? 1.2 : 1;
+};
 
 /** 90 → "1.5 minutes", the way the shorts picker says it. */
 const lengthLabel = (s: number) => {
@@ -98,7 +127,8 @@ export default function Explainer() {
   const [textLanguage, setTextLanguage] = useKept("textLanguage", "Khmer");
   const [quality, setQuality] = useKept<"draft" | "final">("quality", "draft");
   const [seconds, setSeconds] = useKept("seconds", 0);
-  const [pace, setPace] = useKept<"slow" | "normal" | "fast">("pace", "normal");
+  const [pace, setPace] = useKept<number | string>("pace", 1);
+  const [theme, setTheme] = useKept<LessonTheme>("theme", DEFAULT_THEME);
 
   const [running, setRunning] = useState(false);
   const [job, setJob] = useState("");
@@ -110,6 +140,16 @@ export default function Explainer() {
   const [began, setBegan] = useState(0);
   const [now, setNow] = useState(0);
   const logRef = useRef<HTMLPreElement>(null);
+  /**
+   * The video this job finished, if it got that far.
+   *
+   * "Make it and speak it" is two pieces of work behind one button, and the
+   * second can fail with the first one finished and saved. The error then
+   * reads as though nothing was made — so the film it did make is named in
+   * it. Kept in a ref because the log handler is a closure over the state it
+   * would otherwise have to read.
+   */
+  const filmRef = useRef("");
 
   const refresh = useCallback(() => {
     getExplainers()
@@ -189,6 +229,7 @@ export default function Explainer() {
     setProgress(0);
     setMade(null);
     setRunning(true);
+    filmRef.current = "";
     setBegan(Date.now());
     setNow(Date.now());
     try {
@@ -201,7 +242,12 @@ export default function Explainer() {
         url: url.trim() || undefined,
         notes: notes.trim() || undefined,
         seconds: length,
-        pace,
+        // Always as a number, even when the kept value is still one of the
+        // three words from before the slider.
+        pace: paceNumber(pace),
+        // Only the lesson style reads these; the others take their palette
+        // from the brand, in words.
+        ...(style === "explainer-lesson" ? { theme } : {}),
         // Captions are burned along the bottom, so the
         // skill has to leave that strip empty while it composes.
         captionBand: voiceOn && captions,
@@ -220,6 +266,10 @@ export default function Explainer() {
       const source = new EventSource(eventsUrl(jobId));
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+        // The engine says "Done: <file>.mp4" when the picture is finished,
+        // which is before the voice is laid over it.
+        const done = /^Done:\s*(\S+\.mp4)/.exec(data.line.trim());
+        if (done) filmRef.current = done[1];
         setLines((prev) => [...prev.slice(-400), data.line]);
         setProgress(data.progress);
       });
@@ -238,14 +288,27 @@ export default function Explainer() {
         } catch {
           said = String(detail || said);
         }
-        setError(said);
+        setError(
+          filmRef.current
+            ? `${said} The video itself was finished and is in your library below as ` +
+              `${filmRef.current} — only the voice failed, so you can speak it from there.`
+            : said,
+        );
         setRunning(false);
         setJob("");
         source.close();
+        // A job can fail *after* it made something. "Make it and speak it" is
+        // two pieces of work in one button, and when the voice half fails the
+        // video half is finished and on disk — it was simply invisible,
+        // because only the success path reloaded the library. A person who
+        // has just watched three minutes of frames go by and is then told
+        // nothing happened has every reason to think the file is gone.
+        refresh();
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setRunning(false);
+      refresh();
     }
   }
 
@@ -284,6 +347,10 @@ export default function Explainer() {
       const source = new EventSource(eventsUrl(jobId));
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+        // The engine says "Done: <file>.mp4" when the picture is finished,
+        // which is before the voice is laid over it.
+        const done = /^Done:\s*(\S+\.mp4)/.exec(data.line.trim());
+        if (done) filmRef.current = done[1];
         setLines((prev) => [...prev.slice(-400), data.line]);
         setProgress(data.progress);
       });
@@ -427,6 +494,10 @@ export default function Explainer() {
       const source = new EventSource(eventsUrl(jobId));
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+        // The engine says "Done: <file>.mp4" when the picture is finished,
+        // which is before the voice is laid over it.
+        const done = /^Done:\s*(\S+\.mp4)/.exec(data.line.trim());
+        if (done) filmRef.current = done[1];
         setLines((prev) => [...prev.slice(-400), data.line]);
         setProgress(data.progress);
       });
@@ -497,11 +568,18 @@ export default function Explainer() {
             brief” on a finished film to carry its words over and render it again.
           </p>
         )}
+        {style === "explainer-lesson" && (
+          <LessonColours value={theme} onChange={setTheme} disabled={running} />
+        )}
         {chosen && (
           <p className="hint muted">
             {chosen.blurb} This one will be {lengthLabel(length)}.
-            {length > 90 &&
-              " That is past what this style is written around, so it will add chapters rather than slow down — and it takes proportionally longer to draw."}
+            {style === "explainer-lesson"
+              ? " Exactly that: the seconds are divided between the steps before a frame is" +
+                " drawn, so the film is the length you asked for. Nothing is written by a" +
+                " skill here, so it takes minutes rather than an hour."
+              : length > 90 &&
+                " That is past what this style is written around, so it will add chapters rather than slow down — and it takes proportionally longer to draw."}
             {textLanguage === "Khmer" &&
               " The words on screen carry the story in this style, so they are written in Khmer and set in Kantumruy Pro."}
           </p>
@@ -538,16 +616,28 @@ export default function Explainer() {
             </span>
           </label>
           <label className="field" style={{ marginTop: 0 }}>
-            <span>Pace</span>
-            <span className="select-wrap">
-              <select
-                value={pace}
-                onChange={(e) => setPace(e.target.value as "slow" | "normal" | "fast")}
+            <span>
+              Pace — {paceLabel(paceNumber(pace))}
+              {paceNumber(pace) !== 1 ? ` (${paceNumber(pace).toFixed(2)}×)` : ""}
+            </span>
+            <span className="slider-row">
+              <input
+                type="range"
+                min={SLOWEST}
+                max={QUICKEST}
+                step={0.05}
+                value={paceNumber(pace)}
+                disabled={running}
+                onChange={(e) => setPace(Number(e.target.value))}
+              />
+              <button
+                className="btn ghost tiny"
+                type="button"
+                disabled={running || paceNumber(pace) === 1}
+                onClick={() => setPace(1)}
               >
-                <option value="slow">Slow — room to read</option>
-                <option value="normal">Normal — the style's own rhythm</option>
-                <option value="fast">Fast — cut on the beat</option>
-              </select>
+                Reset
+              </button>
             </span>
           </label>
           <label className="field" style={{ marginTop: 0 }}>
@@ -706,7 +796,7 @@ export default function Explainer() {
         >
           <div className="takes">
             {script.map((line, i) => (
-              <div key={i} className={saying === i ? "take active" : "take"}>
+              <div key={i} className={saying === i ? "take line active" : "take line"}>
                 <div className="take-main" style={{ cursor: "default", gap: 8 }}>
                   <span className="take-meta">{line.at.toFixed(1)}s</span>
                   <textarea

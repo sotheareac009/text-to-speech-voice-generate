@@ -8,7 +8,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "build:windows": "tauri build"
+    "build:windows": "tauri build",
+    "test": "node src/shortsApi.test.mts && node src/clock.test.mts"
   },
   "dependencies": {
     "react": "^19.1.0",

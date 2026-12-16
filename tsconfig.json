@@ -21,5 +21,11 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src"],
+  /*
+   * The checks are node scripts, not part of the app that ships: they use
+   * node:assert and `process`, which this project has no types for and no
+   * reason to. `npm test` runs them, node strips the types itself.
+   */
+  "exclude": ["src/**/*.test.mts"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }
