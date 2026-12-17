@@ -97,6 +97,39 @@ _INITIALISMS = {
     "PDF", "USB", "GPS", "CPU", "GPU", "RAM", "SSD", "SMS", "DNS", "VPN",
     "IP", "ID", "AI", "UI", "UX", "FAQ", "CEO", "CTO", "DIY", "PC", "OS",
     "IT", "SIM", "ATM", "PIN", "LED", "USA", "UK", "EU", "AM", "PM", "QR",
+    # ── Programming, networking and deployment ────────────────────────────
+    #
+    # Only the ones with a vowel in them need listing. A run of capitals with
+    # no vowel is already spelled out by `_VOWEL`, which is why TCP, SSH, SSL,
+    # TLS, JWT, XML, SDK, DHCP, CDN, GCP, VPS, VPC, DB, VM, CSV, RSS, SMTP,
+    # SNMP, NTP, FTP, SFTP, ICMP, BGP, OSPF, TTL, TLD, FQDN, HSTS, CSRF, XSS,
+    # MVC, MVP, TDD, BDD, JDK, JVM, PHP, CSS, HDD, QPS, RPS and CD have never
+    # needed an entry and are not given one now.
+    #
+    # What is here is the other case: a vowel made the shape of a word, so the
+    # letters were being title-cased into something nobody says — "Udp",
+    # "Cli", "Aws", "Ide", "Orm", "Uuid", "Ssid". In a lesson that is not a
+    # mispronunciation, it is a different word, and a learner has no way to
+    # know it was ever an initialism.
+    #
+    # **What is deliberately left out matters as much.** An acronym people say
+    # as a word must stay a word, and plenty of the most technical ones are:
+    # LAN, WAN, PAN, VLAN, NAT, MAC, NIC, RAID, SAN, NAS, CORS, REST, CRUD,
+    # SOAP, YAML, JSON-as-"Jason", DOM, DRY, ASCII, CIDR, IMAP, LDAP, RADIUS,
+    # WAF, RBAC, OAuth, MIME, WASM, YARN, ISO, BIOS, UEFI, ARM, RISC, ASIC,
+    # SATA, SOC, IANA, ICANN, CNAME, ARP, OOM and IOPS. None of them belongs
+    # in this set, and adding one would break a word that is read correctly
+    # today.
+    "UDP", "CLI", "CI", "QA", "AWS", "IDE", "ORM", "SSO", "IAM", "SRE",
+    # Networking
+    "URI", "ISP", "SSID", "MTU", "ACL", "OTP", "PKI", "EOL",
+    # Programming
+    "OOP", "AST", "UUID", "JRE", "ABI", "SPA", "PWA", "DTO", "EOF",
+    "UID", "GID", "PID",
+    # Deployment, and what a service level is measured in
+    "SLA", "SLO", "SLI", "MFA", "ETL", "ASG", "ERP", "RCE", "CVE", "TPU",
+    # The cloud services named by their initials
+    "ECS", "EKS", "EBS", "EFS", "ECR", "ELB", "ALB", "GKE", "AKS",
 }
 
 #: A word has to have one of these to be a word rather than a run of initials.
@@ -302,20 +335,132 @@ def _digits_to_int(text: str) -> int:
     return int("".join(out)) if out else 0
 
 
+#: The Khmer word for a decimal point, and the one place it belongs.
+#:
+#: "1.5" is a Khmer number and ចុច is how a Khmer speaker reads its point —
+#: "មួយចុចប្រាំ", one point five. Nothing technical about it.
+DOT = "ចុច"
+
+#: The dot inside a technical name, which is an English word even in Khmer.
+#:
+#: ".com" is not a decimal point with a word after it, it is a keyword, and
+#: the keyword is "dot com". Reported from a lesson on domain names, where
+#: ចុច was both wrong and confusing: a learner being taught to read a domain
+#: has to hear the thing they will type and hear other people say. The same
+#: goes for the dots of an address and a version — "192 dot 168 dot 0 dot
+#: 123", ".co.kh", "docker-compose dot yml".
+#:
+#: It is written as the Latin word so the model says it in English, the way
+#: it already says "router", "packet" and "google" inside a Khmer sentence.
+DOT_EN = "dot"
+
+
 def _spell_number(raw: str) -> str:
-    """Turn one numeric token (may contain , . digits) into Khmer words."""
+    """Turn one numeric token (may contain , . digits) into Khmer words.
+
+    Three shapes, not two. A decimal has one dot and a fraction read digit by
+    digit; an address or a version has two or more and every part is a number
+    of its own, the way anyone reads 192.168.0.123 out loud: "192 dot 168 dot
+    zero dot 123".
+
+    The third shape used to fall through the second and come out as nonsense.
+    `partition` splits on the *first* dot only, so "192.168.0.123" left
+    "168.0.123" as the fraction, and the loop that reads a fraction digit by
+    digit called `_digits_to_int` on each character including the dots. That
+    function returns 0 for a string with no digits in it, and `ONES[0]` is
+    "zero" — so every dot after the first was spoken as the word zero.
+
+        192.168.0.123 -> one hundred ninety-two DOT one six eight ZERO ZERO
+                         ZERO one two three
+
+    Reported from a finished lesson, where it is worse than wrong: a learner
+    being taught to read an IP address was read a different address. Versions
+    were hit too (1.2.3 came out as "one dot two zero three") and so was every
+    octet that is genuinely 0, which is most of them.
+    """
     raw = raw.replace(",", "")
-    if "." in raw:
-        whole, _, frac = raw.partition(".")
-        spoken = number_to_khmer(_digits_to_int(whole)) + "ចុច"
-        # decimals are read digit by digit
-        spoken += "".join(ONES[_digits_to_int(d)] for d in frac if d.strip())
-        return spoken
+    parts = raw.split(".")
+    if len(parts) > 2:
+        # An address or a version: each part is its own number, and the dots
+        # between them are the technical word, not a decimal point.
+        return f" {DOT_EN} ".join(
+            number_to_khmer(_digits_to_int(p)) for p in parts if p != ""
+        )
+    if len(parts) == 2 and parts[1]:
+        whole, frac = parts
+        # A decimal, read digit by digit after the point. Only digits: anything
+        # else here is punctuation that the token picked up, and feeding it to
+        # `_digits_to_int` is what produced the spoken zeroes.
+        return number_to_khmer(_digits_to_int(whole)) + DOT + "".join(
+            ONES[int(d)] for d in frac if d.isdigit()
+        )
     return number_to_khmer(_digits_to_int(raw))
 
 
 # Any run of Khmer or Arabic digits, optionally with thousands separators/decimals
 _NUMBER = re.compile(r"[0-9០-៩][0-9០-៩,.]*")
+
+#: The suffixes a dot belongs to, rather than a sentence.
+#:
+#: Reported from a finished lesson: ".com" was read as "com", and the Khmer
+#: word in front of it came out wrong as well. One fault, two symptoms. The
+#: script splitter leaves a leading dot on the end of the Khmer run it follows
+#: — "កន្ទុយ .com" splits into "កន្ទុយ ." and "com" — so the model reads a
+#: full stop, drops it, and ends the sentence early on the word before it.
+#: This is the same fault `_KH_ABBREVIATIONS` was written for: "the dot was
+#: being read as the end of a sentence".
+#:
+#: A reader says "dot com", in English, inside a Khmer sentence — so that is
+#: what is written. The dot stops being punctuation, the Khmer word in front
+#: of it stops being the end of a sentence, and "example.com" is said the way
+#: it is read and typed: "example dot com". See `DOT_EN`.
+#:
+#: Both halves of the list are things people read aloud as a suffix. The top
+#: names a site, the bottom names a file, and a lesson about deployment says
+#: both in the same breath — "push it to example.com, the config is in
+#: docker-compose.yml". A dot in front of anything *not* listed here is left
+#: alone, because it is far more likely to be the end of a sentence than a
+#: suffix nobody has heard of.
+_SUFFIXES = (
+    # Sites
+    "com org net io dev app co kh edu gov mil int info biz me ai xyz cloud "
+    "tech online site store shop blog news tv uk us asia eu jp cn in sg th "
+    "vn kr au ca de fr pro name"
+    " "
+    # Files
+    "json yaml yml env ts tsx js jsx py go rs rb java php html htm css scss "
+    "md txt csv xml sql log lock toml ini conf cfg pdf png jpg jpeg gif svg "
+    "webp mp3 mp4 wav zip tar gz exe dll iso bat ps1"
+).split()
+
+#: Longest first, so ".jpeg" is not matched as ".jpg" would never be, and
+#: ".yaml" wins over nothing at all. The guard on the end stops ".com"
+#: matching the start of ".community".
+_SUFFIX_RE = re.compile(
+    r"\.(" + "|".join(sorted(set(_SUFFIXES), key=len, reverse=True)) + r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+#: A number standing on its own, with no letter glued to either end.
+#:
+#: Used on a Khmer line *before* the scripts are split, because the split sends
+#: every Latin run to the English normaliser and the English normaliser leaves
+#: numbers as digits — correctly, since an English sentence is read by an
+#: English voice that knows what to do with them.
+#:
+#: A Khmer line is not read by an English voice. One Khmer voice reads the
+#: whole of it, and a digit has no pronunciation of its own, so "port 8080" and
+#: "version 1.2.3" reached the model as digits purely because the word next to
+#: them happened to be Latin. "លេខ 1.2.3" was read properly; "version 1.2.3"
+#: was not, in the same sentence.
+#:
+#: The guard on both ends is what keeps this from touching a name that has a
+#: digit inside it: S3, EC2, IPv4, H2O, Web3, v18.20.1 all have a letter
+#: against the digits and are left exactly as typed, for the model to say as
+#: the names they are. A dot counts as a letter for that purpose, or the tail
+#: of a version would be picked up after its head was skipped: "v18.20.1" came
+#: out as "v18. twenty dot one", which is worse than leaving it alone.
+_LONE_NUMBER = re.compile(r"(?<![0-9A-Za-z.០-៩])[0-9][0-9,.]*(?![0-9A-Za-z])")
 
 
 def has_khmer(text: str) -> bool:
@@ -373,6 +518,12 @@ def _tidy(text: str) -> str:
     return text.strip()
 
 
+def _spell_lone(match: "re.Match[str]") -> str:
+    """One matched number, as Khmer words, keeping any punctuation it caught."""
+    token = match.group(0).rstrip(".,")
+    return _spell_number(token) + match.group(0)[len(token):]
+
+
 def normalize_khmer(text: str) -> str:
     """Rewrite one Khmer run the way a Khmer speaker would say it."""
     if not text:
@@ -391,12 +542,7 @@ def normalize_khmer(text: str) -> str:
     for symbol, word in UNITS.items():
         text = text.replace(symbol, word)
 
-    def repl(match: re.Match) -> str:
-        token = match.group(0).rstrip(".,")
-        trailing = match.group(0)[len(token):]
-        return _spell_number(token) + trailing
-
-    return _tidy(_NUMBER.sub(repl, text))
+    return _tidy(_NUMBER.sub(_spell_lone, text))
 
 
 def normalize_english(text: str) -> str:
@@ -523,6 +669,13 @@ def normalize_for_speech(text: str) -> str:
     # `_LETTER_NAMES_KH`.
     if khmer:
         text = say_latin_in_khmer(text)
+        # And the numbers, for the same reason and before the same split: a
+        # Khmer line's numbers are Khmer numbers wherever in the line they sit.
+        # See `_LONE_NUMBER`.
+        text = _LONE_NUMBER.sub(_spell_lone, text)
+        # A dot that belongs to ".com" rather than to the sentence, before the
+        # splitter can hand it to the Khmer run in front of it. See `_SUFFIX_RE`.
+        text = _SUFFIX_RE.sub(lambda m: f" {DOT_EN} {m.group(1)}", text)
     parts = [
         normalize_khmer(segment) if is_khmer else normalize_english(segment)
         for is_khmer, segment in split_scripts(text)
@@ -597,6 +750,52 @@ if __name__ == "__main__":
         # A question's options, which is where it shows most.
         ("A HTTP, B TCP ឬ C DNS", "អេ អេច ធី ធី ភី, ប៊ី ធី ស៊ី ភី ឬ ស៊ី ឌី អិន អេស"),
     ]
+    # What a teaching video gets wrong in a way a learner cannot recover from.
+    #
+    # An address read aloud with the wrong digits in it teaches the wrong
+    # address, and the reported fault did exactly that: every dot after the
+    # first was spoken as the word "zero", because the fraction of a decimal is
+    # read digit by digit and `_digits_to_int(".")` is 0. See `_spell_number`.
+    technical = [
+        # The reported case. Each part is a number of its own, the dots between
+        # them are the English word, and a real zero is still a zero.
+        ("IP នេះគឺ 192.168.0.123។",
+         "អាយ ភី នេះគឺ មួយរយកៅសិបពីរ dot មួយរយហុកសិបប្រាំបី dot សូន្យ dot មួយរយម្ភៃបី។"),
+        # A version is the same shape and was broken the same way.
+        ("លេខ 1.2.3 នេះ", "លេខ មួយ dot ពីរ dot បី នេះ"),
+        # A decimal is the one dot that is *not* technical: it is a Khmer number
+        # and a Khmer speaker says its point in Khmer. It must not change.
+        ("តម្លៃ 1.5 ដុល្លារ", "តម្លៃ មួយចុចប្រាំ ដុល្លារ"),
+        # A number next to a Latin word is still a Khmer number, because one
+        # Khmer voice reads the whole line. See `_LONE_NUMBER`.
+        ("ប្រើ port 8080 នេះ", "ប្រើ port ប្រាំបីពាន់ប៉ែតសិប នេះ"),
+        # The line the domain fault was reported from. The dot was landing on
+        # "កន្ទុយ" as a full stop, so the suffix lost its dot *and* the Khmer
+        # word in front of it was read as the end of a sentence. See
+        # `_SUFFIX_RE`, and `DOT_EN` for why it is English.
+        ("google កន្ទុយ .com ឯ wikipedia កន្ទុយ .org",
+         "google កន្ទុយ dot com ឯ wikipedia កន្ទុយ dot org"),
+        ("គេហទំព័រ google.com នេះ", "គេហទំព័រ google dot com នេះ"),
+        # A second-level domain has two of them.
+        ("គេហទំព័រ example.co.kh នេះ", "គេហទំព័រ example dot co dot kh នេះ"),
+        # A file is read the same way, and a lesson on deployment says a domain
+        # and a file in one breath.
+        ("ឯកសារ config.json នេះ", "ឯកសារ config dot json នេះ"),
+        ("ប្រើ docker-compose.yml នេះ", "ប្រើ docker-compose dot yml នេះ"),
+        # And a Khmer sentence still ends where it says it ends.
+        ("នេះជាចុងបញ្ចប់។", "នេះជាចុងបញ្ចប់។"),
+        # A name with a digit welded into it is a name, not a number.
+        ("node v18.20.1 នេះ", "node v18.20.1 នេះ"),
+        ("IPv4 នេះ", "IPv4 នេះ"),
+        ("Web3 នេះ", "Web3 នេះ"),
+        # Initialisms a vowel used to disguise as words: "Udp", "Cli", "Aws".
+        ("ប្រើ UDP នេះ", "ប្រើ យូ ឌី ភី នេះ"),
+        ("ប្រើ CLI នេះ", "ប្រើ ស៊ី អែល អាយ នេះ"),
+        ("ប្រើ AWS នេះ", "ប្រើ អេ ដាប់ប៊ែលយូ អេស នេះ"),
+        ("ប្រើ IDE នេះ", "ប្រើ អាយ ឌី អ៊ី នេះ"),
+        # An acronym said as a word is still said as a word.
+        ("ប្រើ LAN នេះ", "ប្រើ Lan នេះ"),
+    ]
     # English sentences are read by an English voice and want none of this.
     untouched_english = [
         "Open the Laptop and press Start",
@@ -613,6 +812,37 @@ if __name__ == "__main__":
     for typed in untouched_english:
         got = normalize_for_speech(typed)
         assert got == typed, f"{typed!r} should be untouched, got {got!r}"
+    for typed, spoken in technical:
+        got = normalize_for_speech(typed)
+        assert got == spoken, f"{typed!r} -> {got!r}, wanted {spoken!r}"
+
+    # The two halves of the initialism decision, checked as sets rather than
+    # one case each: everything a lesson spells out must come back as Khmer
+    # letter names, and everything a lesson says as a word must not. The
+    # second half is the one that catches a careless addition — putting LAN or
+    # RAID in `_INITIALISMS` breaks a word that is read correctly today.
+    spelled = (
+        "API URL HTTP HTTPS HTML CSS JS SQL JSON DNS VPN IP TCP UDP SSH SSL TLS JWT XML "
+        "SDK DHCP CDN GCP VPS VPC DB VM CLI CI CD QA AWS IDE ORM SSO IAM SRE URI ISP "
+        "SSID MTU ACL OTP PKI EOL OOP AST UUID JRE ABI SPA PWA DTO EOF UID GID PID SLA "
+        "SLO SLI MFA ETL ASG ERP RCE CVE TPU ECS EKS EBS EFS ECR ELB ALB GKE AKS"
+    ).split()
+    as_words = (
+        "LAN WAN PAN VLAN NAT MAC NIC RAID SAN NAS CORS REST CRUD SOAP YAML DOM ASCII "
+        "CIDR IMAP LDAP WAF RBAC MIME WASM YARN ISO BIOS UEFI ARM RISC ASIC SATA IANA "
+        "ICANN CNAME ARP OOM IOPS"
+    ).split()
+    for word in spelled:
+        got = normalize_for_speech(f"ប្រើ {word} នេះ")
+        assert word not in got, f"{word} reached the Khmer voice as Latin capitals: {got!r}"
+        assert word.title() not in got, f"{word} was read as the word {word.title()!r}"
+    for word in as_words:
+        got = normalize_for_speech(f"ប្រើ {word} នេះ")
+        assert word.title() in got, f"{word} is said as a word, but came back as {got!r}"
+    print(
+        f"technical: {len(technical)} checks, {len(spelled)} spelled out, "
+        f"{len(as_words)} kept as words"
+    )
     assert _as_word("I") == "I" and _as_word("A") == "A"
     # Two capitals with a vowel are a word, not initials, in either alphabet.
     assert normalize_for_speech("ចុច OK") == "ចុច Okay"

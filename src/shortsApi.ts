@@ -27,13 +27,6 @@ export interface ShortsConfig {
   images: Capability;
 }
 
-export interface Niche {
-  name: string;
-  why: string;
-  audience: string;
-  ideas: string[];
-}
-
 export interface Scene {
   text: string;
   imagePrompt: string;
@@ -92,7 +85,19 @@ export interface ShortVideo {
     language?: string;
     /** Every language this run was asked for, the script's own included. */
     languages?: string[];
-    voice?: { key: string; style: string; pace: string; speed: number; energy?: number };
+    /*
+     * Optional where the app has sent one only since the master became
+     * visible: a video made before that has no `mastering` recorded, so
+     * loading it leaves the app's own master where it is.
+     */
+    voice?: {
+      key: string;
+      style: string;
+      pace: string;
+      speed: number;
+      energy?: number;
+      mastering?: string;
+    };
     visuals?: { style: string };
     transition?: { name: string; seconds: number };
     captions?: { on: boolean; style: string; position: string; uppercase: boolean };
@@ -129,8 +134,8 @@ export const getShorts = () =>
 /**
  * Start a slow call and wait for its answer by asking, not by holding.
  *
- * A script from opus takes about fifty seconds and web research can take
- * minutes, while WebKit aborts any request at sixty — which surfaced as
+ * A script from opus takes about fifty seconds and a brief can take minutes,
+ * while WebKit aborts any request at sixty — which surfaced as
  * "Failed to fetch" on a script that had in fact been written perfectly. The
  * engine now answers immediately with an id and keeps the result until it is
  * collected.
@@ -148,9 +153,6 @@ async function waitFor<T>(path: string, body: unknown): Promise<T> {
     if (Date.now() > until) throw new Error("Gave up waiting for the engine.");
   }
 }
-
-export const research = (interest: string, platform: string, web: boolean) =>
-  waitFor<{ niches: Niche[] }>("/api/research", { interest, platform, web });
 
 export const writeScript = (idea: string, seconds: number, tone: string, language: string) =>
   waitFor<Script>("/api/script", { idea, seconds, tone, language });
@@ -320,21 +322,6 @@ export const startSceneImage = (body: {
   seed?: number;
 }) => post<{ jobId: string }>("/api/scene-image", body);
 
-/**
- * Hand a video over to be dubbed.
- *
- * Multipart rather than JSON because the video itself goes with it, and the
- * engine streams it to disk instead of holding it in memory.
- */
-export async function startDub(form: FormData): Promise<{ jobId: string }> {
-  const res = await fetch(`${BASE}/api/dub`, { method: "POST", body: form });
-  if (!res.ok) {
-    const detail = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(detail.error || `The shorts engine answered ${res.status}.`);
-  }
-  return res.json() as Promise<{ jobId: string }>;
-}
-
 export const eventsUrl = (jobId: string) => `${BASE}/api/jobs/${jobId}/events`;
 
 /** Where a finished file is on disk, for showing it in Finder. */
@@ -476,131 +463,23 @@ export async function uploadFile(file: File): Promise<string> {
 /** The old name, kept so the poster page does not have to change. */
 export const uploadImage = uploadFile;
 
-/* ── Motion films ────────────────────────────────────────────────────────
- *
- * The other kind of video, on its own endpoints and in its own folder on the
- * engine. Nothing here touches the shorts library: a film is not a short and
- * a list that mixed them would hand one to a screen that cannot open it.
- */
-
-export interface MotionSceneText {
-  say: string;
-  headline: string;
-  highlight?: string[];
-  chips?: string[];
-  kicker?: string;
-  art?: Record<string, unknown>;
-}
-
-export interface MotionScript {
-  title: string;
-  caption: string;
-  hashtags: string[];
-  musicMood: Script["musicMood"];
-  scenes: MotionSceneText[];
-}
-
-export interface MotionItem {
-  id: string;
-  project?: string;
-  script: MotionScript;
-  look?: string;
-  design?: MotionStyle["design"];
-  file: string;
-  title: string;
-  seconds: number;
-  bytes: number;
-  created: number;
-  request?: {
-    idea?: string;
-    language?: string;
-    tone?: string;
-    seconds?: number;
-    voice?: { key: string; style?: string };
-    music?: { on: boolean; volume: number; file?: string };
-    look?: string;
-    mark?: string;
-  };
-}
-
-export const motionUrl = (file: string) => `${BASE}/motion/${file}`;
-
 /**
- * A 404 from a motion route means one thing, and it is not "not found".
+ * A 404 from a route that should exist, named for what it really means.
  *
- * The engine is `node dist/server/index.js`, a build frozen at the moment it
- * was made: an engine started before Motion existed answers every one of
- * these routes with Fastify's own 404, which surfaces as the word "Not Found"
- * and explains nothing. An hour was lost to the same thing with a caption
- * fix. Say what it actually is.
+ * The app and the engine ship together but need not be *running* together:
+ * a rebuilt window talking to an engine started before these routes existed
+ * gets a 404 from every one of them, which reads as a bug in the app unless
+ * it is said out loud.
  */
 function staleEngine(status: number): Error | null {
   return status === 404
     ? new Error(
-        "This engine was started before Motion existed, so it has none of its routes. " +
-          "Stop it (Ctrl+C) and run `npm start` again — or `npm run dev`, which reloads itself.",
+        "This engine was started before the explainer routes existed, so it does not have " +
+          "them. Stop it (Ctrl+C) and run `npm start` again — or `npm run dev`, which " +
+          "reloads itself.",
       )
     : null;
 }
-
-export const listFilms = () =>
-  fetch(`${BASE}/api/motion/videos`).then((r) => {
-    const stale = staleEngine(r.status);
-    if (stale) throw stale;
-    return r.json() as Promise<MotionItem[]>;
-  });
-
-export async function startMotion(request: unknown): Promise<{ jobId: string }> {
-  const res = await fetch(`${BASE}/api/motion`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  const stale = staleEngine(res.status);
-  if (stale) throw stale;
-  const data = (await res.json().catch(() => ({}))) as { jobId?: string; error?: string };
-  if (!res.ok) throw new Error(data.error || `The engine answered ${res.status}.`);
-  return { jobId: data.jobId as string };
-}
-
-export const motionFilePath = (file: string) =>
-  fetch(`${BASE}/api/motion/videos/${encodeURIComponent(file)}/path`).then(async (r) => {
-    if (!r.ok) throw new Error(`The engine could not find ${file}.`);
-    return (await r.json()) as { path: string };
-  });
-
-export interface MotionStyle {
-  name: string;
-  look: string;
-  design: {
-    align: string;
-    height: string;
-    pills: string;
-    energy: string;
-    backdrop: string;
-  };
-  from?: string;
-  created: number;
-}
-
-export const listStyles = () =>
-  fetch(`${BASE}/api/motion/styles`).then((r) => {
-    const stale = staleEngine(r.status);
-    if (stale) throw stale;
-    return r.json() as Promise<MotionStyle[]>;
-  });
-
-export const saveStyle = (body: unknown) => post<MotionStyle[]>("/api/motion/styles", body);
-
-export const deleteStyle = (name: string) =>
-  fetch(`${BASE}/api/motion/styles/${encodeURIComponent(name)}`, { method: "DELETE" }).then(
-    (r) => r.json() as Promise<MotionStyle[]>,
-  );
-
-export const deleteFilm = (id: string) =>
-  fetch(`${BASE}/api/motion/videos/${encodeURIComponent(id)}`, { method: "DELETE" }).then((r) =>
-    r.json(),
-  );
 
 /* ── Explainers, written by the motion-graphics skills ───────────────────
  *
@@ -689,7 +568,7 @@ export const startExplainerVoice = (
   id: string,
   body: {
     language: string;
-    voice: { key: string; style?: string };
+    voice: { key: string; style?: string; energy?: number; pace?: string; mastering?: string };
     under?: number;
     captions?: boolean;
     colours?: { highlight: string; text: string };
@@ -731,6 +610,78 @@ export const startRetime = (id: string, speed: number) =>
 
 export const explainerPath = (file: string) =>
   fetch(`${BASE}/api/explainers/${encodeURIComponent(file)}/path`).then(async (r) => {
+    if (!r.ok) throw new Error(`The engine could not find ${file}.`);
+    return (await r.json()) as { path: string };
+  });
+
+/* ── Cartoons ────────────────────────────────────────────────────────────
+ *
+ * An idea, a script, a voice, and a 3D toon world animated to that voice.
+ * The engine writes and speaks; the cartoon-audio-short skill animates.
+ */
+
+export interface CartoonItem {
+  id: string;
+  title: string;
+  file: string;
+  seconds: number;
+  bytes: number;
+  created: number;
+  /** The narration, so a second version can start from it. */
+  script: string;
+  /** The voiceover on its own, inside the cartoons folder. */
+  voice?: string;
+  request?: {
+    idea?: string;
+    seconds?: number;
+    language?: string;
+  };
+}
+
+export interface CartoonScript {
+  title: string;
+  script: string;
+  words: number;
+  /** How long it should take to say, at the engine's measured rate. */
+  seconds: number;
+}
+
+export const cartoonUrl = (file: string) => `${BASE}/cartoons/${file}`;
+
+export const getCartoons = () =>
+  fetch(`${BASE}/api/cartoons`).then((r) => {
+    if (r.status === 404) {
+      throw new Error(
+        "This engine was started before the cartoon routes existed, so it does not have them. " +
+          "Stop it (Ctrl+C) and run `npm start` again — or `npm run dev`, which reloads itself.",
+      );
+    }
+    return r.json() as Promise<{ shortest: number; longest: number; items: CartoonItem[] }>;
+  });
+
+/** The script on its own, to read and edit before anything is spoken. */
+export const writeCartoonScript = (body: { idea: string; seconds: number; language: string }) =>
+  waitFor<CartoonScript>("/api/cartoon/script", body);
+
+export const startCartoon = (body: {
+  idea: string;
+  seconds: number;
+  script?: string;
+  title?: string;
+  language: string;
+  voice: { key: string; style?: string; energy?: number; pace?: string; mastering?: string };
+}) => post<{ jobId: string }>("/api/cartoon", body);
+
+export async function deleteCartoon(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/cartoon/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+}
+
+export const cartoonPath = (file: string) =>
+  fetch(`${BASE}/api/cartoons/${encodeURIComponent(file)}/path`).then(async (r) => {
     if (!r.ok) throw new Error(`The engine could not find ${file}.`);
     return (await r.json()) as { path: string };
   });

@@ -5,7 +5,6 @@ import {
   exportFor,
   fetchClip,
   getHealth,
-  getTuner,
   registerVoice,
   renameVoice,
   forgetVoice,
@@ -23,7 +22,6 @@ import {
   type EngineStatus,
   type Health,
   type TunerCatalog,
-  type Tuning,
 } from "./engine";
 import {
   getEngineState,
@@ -45,10 +43,12 @@ import { Block } from "./Block";
 import Shorts from "./Shorts";
 import Batch from "./Batch";
 import { looksLikeScript, readScript, sceneLabel, spokenScenes } from "./script";
-import Motion from "./Motion";
 import Explainer from "./Explainer";
-import Dub from "./Dub";
+import Cartoon from "./Cartoon";
 import Images from "./Images";
+import { refreshVoices, useTuner } from "./Picker";
+import { VoiceDialog, openVoiceDialog, useVoiceSettings } from "./VoiceDialog";
+import * as voiceStore from "./voiceSettings.ts";
 import "./App.css";
 
 /** Which Python advice to give. Windows has no brew, and the first version
@@ -78,10 +78,6 @@ function useOnline() {
   }, []);
   return online;
 }
-
-/** A built-in voice key from the engine's catalog, or "upload" to clone. */
-type VoiceMode = string;
-const UPLOAD = "upload";
 
 /** Shown before the engine answers, so the control isn't empty on first paint. */
 const FALLBACK_VOICES: BuiltinVoice[] = [
@@ -386,9 +382,24 @@ function loadTakes(): Take[] {
  * where files go, which theme — lives in Settings, so the screen you work on
  * holds only the things that change between one take and the next.
  */
-type Page = "studio" | "voices" | "direction" | "shorts" | "batch" | "motion" | "explainer" | "dub" | "images" | "settings";
+type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "explainer" | "images" | "settings";
 
-const PAGES: { key: Page; label: string; title: string; blurb: string }[] = [
+const PAGES: {
+  key: Page;
+  label: string;
+  title: string;
+  blurb: string;
+  /**
+   * Reachable, but not listed in the sidebar.
+   *
+   * Choosing a voice, a read and a master moved into the dialog that opens
+   * from the top bar, over whatever you are working on — so Direction is
+   * gone and Voices is down to cloning and managing clones, which the dialog
+   * links to. It stays a page because the top bar looks its title up here by
+   * key: a page the nav cannot reach is still a page.
+   */
+  hidden?: boolean;
+}[] = [
   {
     key: "studio",
     label: "Studio",
@@ -396,16 +407,11 @@ const PAGES: { key: Page; label: string; title: string; blurb: string }[] = [
     blurb: "Write the script, generate it, and take the result away as a file.",
   },
   {
+    hidden: true,
     key: "voices",
     label: "Voices",
     title: "Voices",
     blurb: "The voice that reads your script — a built-in one, or cloned from a sample.",
-  },
-  {
-    key: "direction",
-    label: "Direction",
-    title: "Direction & master",
-    blurb: "How the line is performed, and how it is finished for delivery.",
   },
   {
     key: "shorts",
@@ -422,11 +428,11 @@ const PAGES: { key: Page; label: string; title: string; blurb: string }[] = [
       "A list of ideas, a video each — written, drawn, spoken and rendered one after another with nothing to approve on the way.",
   },
   {
-    key: "motion",
-    label: "Motion",
-    title: "Motion films",
+    key: "cartoon",
+    label: "Cartoon",
+    title: "Cartoon shorts",
     blurb:
-      "An explainer drawn rather than photographed — typography, diagrams and glow, rendered frame by frame.",
+      "An idea becomes an animated story — your voice reads it, and a drawn world is built and timed to every line of it.",
   },
   {
     key: "explainer",
@@ -434,13 +440,6 @@ const PAGES: { key: Page; label: string; title: string; blurb: string }[] = [
     title: "Explainers",
     blurb:
       "An idea becomes a product demo — Claude writes the animation itself, camera and all, and renders it with motion blur.",
-  },
-  {
-    key: "dub",
-    label: "Dub",
-    title: "Dub a video",
-    blurb:
-      "Upload a video and get it back speaking another language, in time with the picture.",
   },
   {
     key: "images",
@@ -467,10 +466,18 @@ function App() {
   const [status, setStatus] = useState<EngineStatus>("loading");
   const [health, setHealth] = useState<Health | null>(null);
 
-  const [mode, setMode] = useState<VoiceMode>("female");
-  // Remembers the variant picked in each group, so switching away and back
-  // doesn't silently reset to the first one.
-  const [lastInGroup, setLastInGroup] = useState<Record<string, string>>({});
+  /*
+   * The voice, the read, the energy, the pace and the master are the app's,
+   * not Studio's. Studio held them as `mode`, `voiceId`, `tunerOn` and a
+   * `tuning` object, Shorts and Batch had five more under a `shorts.` prefix
+   * and Explainer three under its own, so the same question had three
+   * different answers depending on which tab you were looking at. Now there
+   * is one, and the dialog in the top bar is where it is changed.
+   */
+  const voiceSettings = useVoiceSettings();
+  /** The voice to speak with, and the performance to speak it in. */
+  const voiceNow = voiceSettings.voice;
+  const direction = voiceStore.tuningOf(voiceSettings);
   const [sampleName, setSampleName] = useState("");
   const [voiceId, setVoiceId] = useState("");
   const [transcript, setTranscript] = useState("");
@@ -480,11 +487,9 @@ function App() {
   const [voiceName, setVoiceName] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Commercial tuner. `catalog` comes from the engine, so the presets live in
-  // one place; `tuning` is null until it loads.
-  const [catalog, setCatalog] = useState<TunerCatalog | null>(null);
-  const [tunerOn, setTunerOn] = useState(true);
-  const [tuning, setTuning] = useState<Tuning | null>(null);
+  // The engine's own catalogue of voices, reads and masters, fetched once for
+  // the whole app and shared with every other screen. See Picker.tsx.
+  const { catalog } = useTuner();
 
   const [text, setText] = useState("");
   const [generating, setGenerating] = useState(false);
@@ -653,24 +658,6 @@ function App() {
     };
   }, [status, takes]);
 
-  // The tuner presets are served by the engine; fetch them once it's up.
-  useEffect(() => {
-    if (status !== "ready" || catalog) return;
-    let active = true;
-    getTuner()
-      .then((c) => {
-        if (!active) return;
-        setCatalog(c);
-        setTuning((current) => current ?? styleDefaults(c, c.defaults.style));
-      })
-      .catch(() => {
-        /* the tuner is optional — leave it hidden if the engine can't serve it */
-      });
-    return () => {
-      active = false;
-    };
-  }, [status, catalog]);
-
   async function useSample(file: File | null, text: string) {
     if (!file) return;
     setError("");
@@ -686,12 +673,11 @@ function App() {
       setVoiceId(id);
       setCleanup(report);
       setVoiceName(name);
-      // The engine has just gained a voice, so the picker's list is stale.
-      // Refetching is what puts the new clone under "My voices" without a
+      // The engine has just gained a voice, so every list of them is stale.
+      // Asking again is what puts the new clone under "yours" without a
       // restart, and selecting it is what the person expects after a clone.
-      const fresh = await getTuner();
-      setCatalog(fresh);
-      setMode(id);
+      await refreshVoices();
+      voiceStore.set({ voice: id });
     } catch (e) {
       setError(messageOf(e));
     } finally {
@@ -704,7 +690,7 @@ function App() {
     if (!name.trim()) return;
     try {
       await renameVoice(id, name.trim());
-      setCatalog(await getTuner());
+      await refreshVoices();
     } catch (e) {
       setError(messageOf(e));
     }
@@ -714,11 +700,12 @@ function App() {
   async function onForgetVoice(id: string) {
     try {
       await forgetVoice(id);
-      const fresh = await getTuner();
-      setCatalog(fresh);
-      // Never leave the picker pointing at a voice that no longer exists.
-      const fallback = fresh.voices.find((v) => !v.saved);
-      if (fallback) setMode(fallback.key);
+      const fresh = await refreshVoices();
+      // Never leave the app pointing at a voice that no longer exists.
+      if (voiceNow === id) {
+        const fallback = fresh?.voices.find((v) => !v.saved);
+        voiceStore.set({ voice: fallback?.key ?? voiceStore.DEFAULTS.voice });
+      }
       if (voiceId === id) setVoiceId("");
     } catch (e) {
       setError(messageOf(e));
@@ -761,11 +748,8 @@ function App() {
     stopRead.current = stopper;
     setReading(WAITING);
     try {
-      const direction = tuning
-        ? { ...tuning, style: tunerOn ? tuning.style : "" }
-        : undefined;
       const [made] = await synthesizeScript(
-        mode === UPLOAD ? voiceId : mode,
+        voiceNow,
         [{ title: sceneLabel(scene, index), text: scene.body }],
         direction,
         setReading,
@@ -813,11 +797,7 @@ function App() {
     // The previous take deliberately stays on screen while this one renders:
     // it is still playable, and a minute of empty space is not progress.
     try {
-      // Mastering applies either way; only the performance direction is switched.
-      const direction = tuning
-        ? { ...tuning, style: tunerOn ? tuning.style : "" }
-        : undefined;
-      const voiceNow = mode === UPLOAD ? voiceId : mode;
+
       // Past about a minute of speech a read is many generations and many
       // minutes, so it goes through the engine's job instead of a request:
       // same pipeline, but it says where it is and it can be called off. Short
@@ -1051,28 +1031,15 @@ function App() {
   const clip = shown?.clip ?? null;
 
   const builtins = catalog?.voices.length ? catalog.voices : FALLBACK_VOICES;
-  // One button per group, with a dropdown for its variants — otherwise the
-  // picker grows a button every time a voice is added.
-  const groups = Array.from(new Set(builtins.map((v) => v.group)));
-  const chosen = builtins.find((v) => v.key === mode) ?? null;
-  const variants = chosen ? builtins.filter((v) => v.group === chosen.group) : [];
-
-  /** Switch group, returning to whichever variant was last used there. */
-  function pickGroup(group: string) {
-    const inGroup = builtins.filter((v) => v.group === group);
-    const remembered = lastInGroup[group];
-    const next = inGroup.find((v) => v.key === remembered) ?? inGroup[0];
-    if (next) setMode(next.key);
-  }
-
-  function pickVariant(key: string) {
-    setMode(key);
-    const voice = builtins.find((v) => v.key === key);
-    if (voice) setLastInGroup((prev) => ({ ...prev, [voice.group]: key }));
-  }
+  const chosen = builtins.find((v) => v.key === voiceNow) ?? null;
+  /** The person's own clones, which are the only ones they can rename or delete. */
+  const mine = builtins.filter((v) => v.saved);
 
   const ready = status === "ready";
-  const voiceReady = mode !== UPLOAD || !!voiceId;
+  // A cloned voice can be deleted from under a brief, so this is a real check
+  // and not a formality: the key stays in the setting until something picks
+  // another, and the engine cannot speak with a voice it no longer has.
+  const voiceReady = !!voiceNow && (!catalog || !!chosen);
   // A pasted screenplay is headed sections, and the headings are directions to
   // whoever is making the film rather than lines to read. Found here, they are
   // shown as scenes and kept out of the voice.
@@ -1116,20 +1083,12 @@ function App() {
   const genElapsed = useElapsed(generating);
 
   // What the next Generate will use, in the words the picker uses for it.
-  const voiceLabel =
-    mode === UPLOAD
-      ? voiceId
-        ? voiceName || "Cloned voice"
-        : "Not chosen yet"
-      : chosen?.label ?? mode;
-  const styleLabel = !tuning
-    ? "—"
-    : tunerOn
-      ? catalog?.styles.find((s) => s.key === tuning.style)?.label ?? "—"
-      : "Undirected";
-  const masterLabel = tuning
-    ? catalog?.mastering.find((m) => m.key === tuning.mastering)?.label ?? "—"
-    : "—";
+  const voiceLabel = chosen?.label ?? voiceNow ?? "Not chosen yet";
+  const styleLabel = !voiceSettings.read
+    ? "Undirected"
+    : catalog?.styles.find((s) => s.key === voiceSettings.read)?.label ?? voiceSettings.read;
+  const masterLabel =
+    catalog?.mastering.find((m) => m.key === voiceSettings.master)?.label ?? voiceSettings.master;
 
   // ── First run: nothing else is usable until the engine exists ───────────
   if (needsEngine && engine) {
@@ -1176,7 +1135,7 @@ function App() {
         </div>
 
         <nav className="nav-list">
-          {PAGES.map((p) => (
+          {PAGES.filter((p) => !p.hidden).map((p) => (
             <button
               key={p.key}
               className={p.key === page ? "nav active" : "nav"}
@@ -1194,6 +1153,10 @@ function App() {
         </div>
       </aside>
 
+      {/* One dialog for the whole window, outside `.main` on purpose: `.main`
+          scrolls, and a panel inside a scrolling box is clipped by it. */}
+      <VoiceDialog onClone={() => setPage("voices")} />
+
       <div className="main">
         <header className="topbar">
           <div className="topbar-text">
@@ -1201,6 +1164,16 @@ function App() {
             <p>{current.blurb}</p>
           </div>
           <div className="topbar-side">
+            {/* The voice, everywhere. It used to be two sidebar pages you had
+                to leave your work to visit; now it opens over it. */}
+            <button
+              className="icon-btn wide"
+              title="Voice, read and master — used by every screen"
+              onClick={() => openVoiceDialog("voice")}
+            >
+              <Icon name="voices" />
+              <span>{voiceLabel}</span>
+            </button>
             <button
               className="icon-btn"
               title={resolvedTheme === "dark" ? "Switch to day" : "Switch to night"}
@@ -1257,16 +1230,16 @@ function App() {
                 <div className="summary">
                   <button
                     className={voiceReady ? "sum" : "sum unset"}
-                    onClick={() => setPage("voices")}
+                    onClick={() => openVoiceDialog("voice")}
                   >
                     <span>Voice</span>
                     <strong>{voiceLabel}</strong>
                   </button>
-                  <button className="sum" onClick={() => setPage("direction")}>
+                  <button className="sum" onClick={() => openVoiceDialog("read")}>
                     <span>Read</span>
                     <strong>{styleLabel}</strong>
                   </button>
-                  <button className="sum" onClick={() => setPage("direction")}>
+                  <button className="sum" onClick={() => openVoiceDialog("master")}>
                     <span>Master</span>
                     <strong>{masterLabel}</strong>
                   </button>
@@ -1403,13 +1376,17 @@ function App() {
                   </div>
                 )}
 
-                {mode === UPLOAD && !voiceId && (
+                {!voiceReady && (
                   <p className="hint muted">
-                    No cloned voice yet —{" "}
-                    <button className="linkish" onClick={() => setPage("voices")}>
-                      add a sample
+                    That voice is not on this machine —{" "}
+                    <button className="linkish" onClick={() => openVoiceDialog("voice")}>
+                      pick another
                     </button>{" "}
-                    or pick a built-in voice.
+                    or{" "}
+                    <button className="linkish" onClick={() => setPage("voices")}>
+                      clone one from a sample
+                    </button>
+                    .
                   </p>
                 )}
               </Block>
@@ -1478,7 +1455,7 @@ function App() {
                   {/* `key` forces a fresh element per clip so the player reloads
                       instead of holding on to the previous source. */}
                   <audio className="player" key={clip.url} controls src={clip.url} />
-                  <ClipStats clip={clip} catalog={catalog} />
+                  <ClipStats clip={clip} catalog={catalog ?? null} />
 
                   <div className="actions">
                     <button className="btn ghost" onClick={() => onSave()} disabled={busy}>
@@ -1566,139 +1543,77 @@ function App() {
           )}
 
           {/* ── Voices ─────────────────────────────────────────────────── */}
+          {/* Choosing a voice moved into the dialog; what is left here is the
+              part that cannot live in a list — cloning one, and renaming or
+              deleting the clones. Reached from the dialog's own footer. */}
           {page === "voices" && (
             <>
               <Block
-                title="Choose a voice"
-                note="Built-in voices are designed by the engine and need nothing from you. Cloned ones you have saved appear here too."
+                title="Clone from a sample"
+                note="Upload 20–30 seconds of one person speaking clearly. Music and background noise are stripped out automatically, and the cleaned voice is saved so it is here next time. Only clone a voice you have permission to use."
               >
-                <div className="segmented" role="tablist">
-                  {groups.map((group) => (
-                    <button
-                      key={group}
-                      className={chosen?.group === group ? "seg active" : "seg"}
-                      onClick={() => pickGroup(group)}
-                    >
-                      {group}
-                    </button>
-                  ))}
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="audio/*"
+                  hidden
+                  onChange={(e) => onPickFile(e.target.files?.[0])}
+                />
+                <div className="sample-row">
                   <button
-                    className={mode === UPLOAD ? "seg active" : "seg"}
-                    onClick={() => setMode(UPLOAD)}
+                    className="btn ghost"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={cloning}
                   >
-                    Clone a new one
+                    Choose audio…
                   </button>
+                  <span className={voiceId && !cloning ? "sample-name ok" : "sample-name"}>
+                    {cloning
+                      ? "Removing background… this takes a moment"
+                      : voiceId
+                        ? `✓ ${sampleName} — voice ready`
+                        : sampleName || "No file selected"}
+                  </span>
                 </div>
+                {!cloning && cleanup && <CleanupNote cleanup={cleanup} />}
 
-                {mode !== UPLOAD && (
-                  <>
-                    {/* A list rather than a dropdown: with seven male
-                        characters, the difference between them is the whole
-                        decision, and a <select> hides six of them behind a
-                        click and shows no description at all. */}
-                    <div className="voice-list" role="radiogroup">
-                      {variants.map((v) => (
-                        <button
-                          key={v.key}
-                          role="radio"
-                          aria-checked={v.key === mode}
-                          className={v.key === mode ? "voice active" : "voice"}
-                          onClick={() => pickVariant(v.key)}
-                        >
-                          <span className="voice-dot" />
-                          <span className="voice-text">
-                            <strong>{v.variant}</strong>
-                            <span>{v.blurb || "Built-in voice — nothing to set up."}</span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
-                    {chosen?.saved && (
-                      <div className="saved-row">
-                        <input
-                          type="text"
-                          aria-label="Voice name"
-                          defaultValue={chosen.label}
-                          key={chosen.key}
-                          onBlur={(e) => onRenameVoice(chosen.key, e.target.value)}
-                        />
-                        <button
-                          className="btn danger tiny"
-                          onClick={() => onForgetVoice(chosen.key)}
-                        >
-                          Delete voice
-                        </button>
-                      </div>
-                    )}
-                  </>
-                )}
+                <label className="field">
+                  <span>What the clip says (optional — improves the clone)</span>
+                  <input
+                    type="text"
+                    value={transcript}
+                    placeholder="Type exactly what is said in the clip…"
+                    onChange={(e) => setTranscript(e.target.value)}
+                    onBlur={() => pendingFile && useSample(pendingFile, transcript)}
+                  />
+                </label>
               </Block>
 
-              {mode === UPLOAD && (
-                <Block
-                  title="Clone from a sample"
-                  note="Upload 20–30 seconds of one person speaking clearly. Music and background noise are stripped out automatically, and the cleaned voice is saved so it is here next time. Only clone a voice you have permission to use."
-                >
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept="audio/*"
-                    hidden
-                    onChange={(e) => onPickFile(e.target.files?.[0])}
-                  />
-                  <div className="sample-row">
-                    <button
-                      className="btn ghost"
-                      onClick={() => fileRef.current?.click()}
-                      disabled={cloning}
-                    >
-                      Choose audio…
-                    </button>
-                    <span className={voiceId && !cloning ? "sample-name ok" : "sample-name"}>
-                      {cloning
-                        ? "Removing background… this takes a moment"
-                        : voiceId
-                          ? `✓ ${sampleName} — voice ready`
-                          : sampleName || "No file selected"}
-                    </span>
-                  </div>
-                  {!cloning && cleanup && <CleanupNote cleanup={cleanup} />}
-
-                  <label className="field">
-                    <span>What the clip says (optional — improves the clone)</span>
-                    <input
-                      type="text"
-                      value={transcript}
-                      placeholder="Type exactly what is said in the clip…"
-                      onChange={(e) => setTranscript(e.target.value)}
-                      onBlur={() => pendingFile && useSample(pendingFile, transcript)}
-                    />
-                  </label>
-                </Block>
-              )}
-            </>
-          )}
-
-          {/* ── Direction & master ─────────────────────────────────────── */}
-          {page === "direction" && (
-            <>
-              {catalog && tuning ? (
-                <Tuner
-                  catalog={catalog}
-                  tuning={tuning}
-                  directed={tunerOn}
-                  onDirected={setTunerOn}
-                  onChange={setTuning}
-                />
-              ) : (
-                <Block title="Direction">
+              <Block
+                title="Your cloned voices"
+                note="Renaming one changes how it is listed everywhere. Deleting it removes the recording too, and anything still set to it falls back to a built-in voice."
+              >
+                {mine.length ? (
+                  mine.map((v) => (
+                    <div className="saved-row" key={v.key}>
+                      <input
+                        type="text"
+                        aria-label="Voice name"
+                        defaultValue={v.label}
+                        onBlur={(e) => onRenameVoice(v.key, e.target.value)}
+                      />
+                      <button className="btn danger tiny" onClick={() => onForgetVoice(v.key)}>
+                        Delete voice
+                      </button>
+                    </div>
+                  ))
+                ) : (
                   <p className="hint muted">
-                    The presets come from the engine. They will appear here once it has
-                    finished starting.
+                    None yet. Clone one above and it appears in the voice list beside the
+                    built-in ones, marked as yours.
                   </p>
-                </Block>
-              )}
+                )}
+              </Block>
             </>
           )}
 
@@ -1708,14 +1623,9 @@ function App() {
           {/* ── Batch ──────────────────────────────────────────────────── */}
           {page === "batch" && <Batch />}
 
-          {/* ── Motion ─────────────────────────────────────────────────── */}
-          {page === "motion" && <Motion />}
-
           {/* ── Explainer ──────────────────────────────────────────────── */}
+          {page === "cartoon" && <Cartoon />}
           {page === "explainer" && <Explainer />}
-
-          {/* ── Dub ────────────────────────────────────────────────────── */}
-          {page === "dub" && <Dub />}
 
           {/* ── Pictures ───────────────────────────────────────────────── */}
           {page === "images" && <Images />}
@@ -1873,19 +1783,14 @@ function Icon({ name }: { name: Page | "sun" | "moon" }) {
           <path d="M9 19.5h6M12 15.5v4M8.5 10.5l3-2.5 2 2 2.5-2.5" />
         </svg>
       );
-    case "motion":
+    // A bean head: the cast of these cartoons, in one line.
+    case "cartoon":
       return (
         <svg {...common}>
-          <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
-          <path d="M10 9.5l4.5 2.5L10 14.5z" />
-        </svg>
-      );
-    case "direction":
-      return (
-        <svg {...common}>
-          <path d="M4 7h9M18.5 7H20M4 17h3.5M12.5 17H20" />
-          <circle cx="15.5" cy="7" r="2.3" />
-          <circle cx="10" cy="17" r="2.3" />
+          <path d="M12 3.2c4 0 6.4 2.7 6.4 6.3S15.8 16 12 16s-6.4-3-6.4-6.5S8 3.2 12 3.2Z" />
+          <path d="M9.6 9h.01M14.4 9h.01" />
+          <path d="M9.4 12.1c1.5 1.3 3.7 1.3 5.2 0" />
+          <path d="M8.6 18.4 8 21.2M15.4 18.4l.6 2.8" />
         </svg>
       );
     case "shorts":
@@ -1901,13 +1806,6 @@ function Icon({ name }: { name: Page | "sun" | "moon" }) {
         <svg {...common}>
           <rect x="8.5" y="3" width="12" height="18" rx="2.6" />
           <path d="M5.5 6v12M2.5 8.5v7" />
-        </svg>
-      );
-    case "dub":
-      return (
-        <svg {...common}>
-          <path d="M4 7.5h7.5M4 12h5M4 16.5h7.5" />
-          <path d="M15.5 8.2a4.5 4.5 0 0 1 0 7.6M18.4 5.6a8 8 0 0 1 0 12.8" />
         </svg>
       );
     case "images":
@@ -1941,138 +1839,6 @@ function Icon({ name }: { name: Page | "sun" | "moon" }) {
   }
 }
 
-/** The sliders. Picking a style snaps the rest to that style's own settings. */
-function Tuner({
-  catalog,
-  tuning,
-  directed,
-  onDirected,
-  onChange,
-}: {
-  catalog: TunerCatalog;
-  tuning: Tuning;
-  /** Whether the performance direction applies. Mastering always does. */
-  directed: boolean;
-  onDirected: (on: boolean) => void;
-  onChange: (t: Tuning) => void;
-}) {
-  const style = catalog.styles.find((s) => s.key === tuning.style);
-  const mastering = catalog.mastering.find((m) => m.key === tuning.mastering);
-
-  const pace = (
-    <label className="knob">
-      <span>Pace</span>
-      <div className="segmented small" role="tablist">
-        {catalog.pace.map((p) => (
-          <button
-            key={p.value}
-            className={p.value === tuning.pace ? "seg active" : "seg"}
-            onClick={() => onChange({ ...tuning, pace: p.value })}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-    </label>
-  );
-
-  return (
-    <>
-      <Block
-        title="Direction"
-        note="The direction performs your copy like an advert. Turn it off and the model reads the line its own way — still cleaned and mastered."
-        aside={
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={directed}
-              onChange={(e) => onDirected(e.target.checked)}
-            />
-            <span>Direct the read</span>
-          </label>
-        }
-      >
-        {directed ? (
-          <>
-            <div className="chips">
-              {catalog.styles.map((s) => (
-                <button
-                  key={s.key}
-                  className={s.key === tuning.style ? "chip active" : "chip"}
-                  title={s.blurb}
-                  onClick={() => onChange(styleDefaults(catalog, s.key))}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-            {style && <p className="hint muted">{style.blurb}</p>}
-
-            <div className="knobs">
-              <label className="knob">
-                <span>
-                  Energy — <strong>{labelOf(catalog.energy, tuning.energy)}</strong>
-                </span>
-                <input
-                  type="range"
-                  min={catalog.energy[0].value}
-                  max={catalog.energy[catalog.energy.length - 1].value}
-                  step={1}
-                  value={tuning.energy}
-                  onChange={(e) => onChange({ ...tuning, energy: Number(e.target.value) })}
-                />
-              </label>
-              {pace}
-            </div>
-
-            <p className="hint muted mono">{previewInstruction(catalog, tuning)}</p>
-          </>
-        ) : (
-          <>
-            <div className="knobs" style={{ marginTop: 0 }}>
-              {/* Pace stays available undirected because it is the one control
-                  that still means something with no style attached: slowing a
-                  read down is not the same as making it sound like an advert. */}
-              {pace}
-            </div>
-            <p className="hint muted">
-              {tuning.pace === "natural"
-                ? "Pace sets the pause between sentences."
-                : tuning.pace === "fast"
-                  ? "Fast shortens the pauses and speeds the read by roughly 8%. On a cloned voice it trades a little steadiness — set it back to Natural if the voice wanders."
-                  : "Slow widens the pause between sentences. It does not slow the speaking rate itself: the model does not reliably obey that in Khmer."}
-            </p>
-          </>
-        )}
-      </Block>
-
-      <Block
-        title="Master"
-        note="Cleans and opens out the voice and brings it to a fixed loudness, so it sits right next to music. This runs whether or not the read is directed."
-      >
-        <label className="field narrow" style={{ marginTop: 0 }}>
-          <span>Finish</span>
-          <span className="select-wrap">
-            <select
-              value={tuning.mastering}
-              onChange={(e) => onChange({ ...tuning, mastering: e.target.value })}
-            >
-              {catalog.mastering.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.label}
-                  {m.key === "off" ? "" : ` — ${m.target_lufs} LUFS`}
-                </option>
-              ))}
-            </select>
-          </span>
-        </label>
-        {mastering && <p className="hint muted">{mastering.blurb}</p>}
-      </Block>
-    </>
-  );
-}
-
-/** What the engine actually delivered — the numbers that matter for an ad. */
 function ClipStats({ clip, catalog }: { clip: Clip; catalog: TunerCatalog | null }) {
   const style = catalog?.styles.find((s) => s.key === clip.style);
   const master = catalog?.mastering.find((m) => m.key === clip.mastering);
@@ -2180,33 +1946,6 @@ function useElapsed(running: boolean): number {
   return seconds;
 }
 
-/** A style's own energy/pace/mastering, so each preset lands coherent. */
-function styleDefaults(catalog: TunerCatalog, key: string): Tuning {
-  const style = catalog.styles.find((s) => s.key === key);
-  if (!style) {
-    const d = catalog.defaults;
-    return { style: d.style, energy: d.energy, pace: d.pace, mastering: d.mastering };
-  }
-  return {
-    style: style.key,
-    energy: style.energy,
-    pace: style.pace,
-    mastering: style.mastering,
-  };
-}
-
-/** The exact instruction the engine will build, assembled from the same parts. */
-function previewInstruction(catalog: TunerCatalog, tuning: Tuning): string {
-  const style = catalog.styles.find((s) => s.key === tuning.style);
-  if (!style) return "";
-  const parts = [
-    style.describe,
-    catalog.energy.find((e) => e.value === tuning.energy)?.phrase ?? "",
-    catalog.pace.find((p) => p.value === tuning.pace)?.phrase ?? "",
-  ];
-  return `(${parts.filter((p) => p).join(", ")})`;
-}
-
 /** When a take was made: the time, plus the date once it is not today. */
 function whenLabel(at: number): string {
   const made = new Date(at);
@@ -2217,10 +1956,6 @@ function whenLabel(at: number): string {
     made.getMonth() === today.getMonth() &&
     made.getDate() === today.getDate();
   return sameDay ? time : `${made.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
-}
-
-function labelOf<T>(options: { value: T; label: string }[], value: T): string {
-  return options.find((o) => o.value === value)?.label ?? String(value);
 }
 
 function EngineBadge({ status, health }: { status: EngineStatus; health: Health | null }) {

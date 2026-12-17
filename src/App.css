@@ -289,6 +289,80 @@ body {
   color: var(--muted);
 }
 
+/* ── A named group inside a block ──────────────────────────────────────
+   A heading with the group's own on/off switch at the far end, over a
+   hairline: the switch belongs to the heading because it governs
+   everything under it, and the line is what makes three groups read as
+   three groups rather than one long run of rows.
+*/
+.sub-head-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 22px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.sub-head-row > .sub-head { margin: 0; }
+.sub-head-row > .switch { font-size: 0.78rem; }
+
+/* Every control in a group names itself in a column of its own, so the
+   names line up down the left and nothing is left to be guessed at from
+   the shape of the control. */
+.set-grid {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
+  gap: 11px 16px;
+  margin-top: 13px;
+}
+.set-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--fg-soft);
+}
+.set-ctl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px 12px;
+  min-width: 0;
+}
+.set-ctl > .grow { flex: 1 1 140px; min-width: 0; }
+/* Two dropdowns on one row share it instead of the first taking the whole
+   width and pushing the second onto a line of its own. The ceiling is so a
+   lone one — a language, a quality — does not stretch to the full width of
+   the block for the sake of four words. */
+.set-ctl > .select-wrap { flex: 1 1 150px; min-width: 0; max-width: 330px; }
+/* The presets sit beside the swatch they set and wrap among themselves.
+   A basis of 0 is what does it: with `auto` the row is laid out against
+   the chips' full content width, which does not fit, so the whole lump
+   wrapped to a line of its own before any of it could shrink. */
+.set-ctl > .chips { flex: 1 1 0; min-width: 0; }
+.set-ctl > .swatch { flex: 0 1 auto; min-width: 0; }
+/* A swatch's own words give before its colour does, and say so with an
+   ellipsis rather than running out of the dialog. */
+.swatch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The voice summary takes the whole control column: its own four cells are
+   what wrap, not the row it sits in. */
+.set-ctl > .vd-row { flex: 1 1 100%; margin-top: 0; }
+.set-read { font-size: 0.78rem; color: var(--muted); white-space: nowrap; }
+.set-read > strong { color: var(--fg); font-weight: 600; }
+/* The sentence under a group, tucked against it rather than floating
+   halfway to the next one. */
+.set-note { margin: 9px 0 0; }
+
+/* A group that needs no heading, because what it holds names itself. */
+.set-divide { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); }
+
+/* On a narrow window the names stack over their controls instead of
+   squeezing them into a sliver. */
+@media (max-width: 720px) {
+  .set-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .set-label { margin-top: 8px; }
+}
+
 /* ===========================================================================
    Text
    =========================================================================== */
@@ -372,6 +446,24 @@ body {
   transition: color var(--fast), border-color var(--fast), background var(--fast);
 }
 .icon-btn:hover { color: var(--fg); border-color: var(--border-strong); }
+/* The voice button says which voice, so it is as wide as the name needs and
+   no wider — a square icon beside the theme switch would have hidden the one
+   thing worth seeing from every screen. */
+.icon-btn.wide {
+  width: auto;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 7px;
+  max-width: 190px;
+  padding: 0 11px;
+}
+.icon-btn.wide > span {
+  font-size: 0.78rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* ===========================================================================
    Status pill
@@ -912,18 +1004,6 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .field.grow { flex: 1 1 220px; }
 
 .linkish-row { display: flex; gap: 8px; flex-wrap: wrap; }
-
-/* Niche suggestions */
-.niches { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 9px; margin-top: 14px; }
-.niche {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  padding: 12px 14px;
-}
-.niche > strong { font-size: 0.87rem; }
-.niche ul { margin: 9px 0 0; padding-left: 15px; display: flex; flex-direction: column; gap: 5px; }
-.niche li { font-size: 0.8rem; line-height: 1.5; color: var(--fg-soft); }
 
 /* Scene editor */
 .scenes { display: grid; gap: 8px; margin-top: 14px; }
@@ -1518,8 +1598,6 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .note.bad { color: var(--bad); }
 
 /* The lesson style's palette: presets first, then the five pickers. */
-.lesson-colours { margin-top: 10px; }
-.lesson-colours .chips { margin-bottom: 10px; }
 .lesson-colours .chip .dab:nth-child(2) { margin-left: -4px; }
 .swatches { display: flex; flex-wrap: wrap; gap: 14px 18px; }
 
@@ -2395,3 +2473,268 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   border-color: var(--accent);
   color: var(--accent-ink);
 }
+
+/* ─────────────────────── the voice, read & master dialog ───────────────────
+   One picker, used by Shorts, Batch and Explainer. It is a dialog rather than
+   a dropdown because every choice the engine offers comes with a sentence
+   explaining it, and a <select> has nowhere to put a sentence. See Picker.tsx.
+*/
+/* ── The voice dialog ──────────────────────────────────────────────────
+   Centred on the viewport, not anchored under a field. That is not a style
+   choice: `.main` scrolls, and an absolutely positioned panel inside a
+   scrolling container is clipped by it — the first version of this was, and
+   came out as a half-drawn box. Only a fixed panel escapes its scroller.
+*/
+.vd-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.46);
+  backdrop-filter: blur(2px);
+  animation: pick-fade 0.14s ease-out;
+}
+.vd-box {
+  /* Wide enough for a label column and a row of preset chips beside it: at
+     460 the caption colours wrapped onto three lines and the swatch
+     descriptions were cut off. */
+  width: min(560px, 100%);
+  /* A ceiling, so a long list scrolls inside the box instead of running off
+     the screen, and the pace and speed under it stay reachable. */
+  max-height: min(680px, 90vh);
+  display: flex;
+  flex-direction: column;
+  padding: 15px 15px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  animation: pick-in 0.16s ease-out;
+}
+@keyframes pick-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pick-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vd-shade, .vd-box { animation: none; }
+}
+
+.vd-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.vd-head > div { min-width: 0; }
+.vd-head strong { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }
+.vd-head p { margin: 3px 0 0; font-size: 0.73rem; color: var(--muted); }
+
+/* One tab per setting, each showing what it is currently set to — so the
+   dialog answers "what am I using" before anything is clicked. */
+.vd-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 13px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.vd-tab {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: calc(var(--r-md) - 3px);
+  cursor: pointer;
+  transition: background var(--fast), border-color var(--fast);
+}
+.vd-tab:hover { background: var(--surface-3); }
+.vd-tab.active {
+  background: var(--surface);
+  border-color: var(--accent-line);
+}
+.vd-tab > span {
+  font-size: 0.64rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.vd-tab > strong {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vd-tab.active > strong { color: var(--accent); }
+
+/* The list is the part that gives: the head, the tabs, the knobs and the
+   footer keep their height and the choices scroll between them. */
+.vd-box .pick-pane {
+  flex: 1 1 auto;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+}
+.vd-box .pick-list { flex: 1 1 auto; }
+
+.vd-knobs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px 16px;
+  margin-top: 13px;
+  padding-top: 13px;
+  border-top: 1px solid var(--border);
+}
+.vd-say {
+  margin-top: 10px;
+  font-size: 0.71rem;
+  line-height: 1.45;
+}
+.vd-foot { margin-top: 11px; display: flex; justify-content: flex-end; }
+
+/* The same four settings, shown on a page that is about to use them. Read
+   only — clicking one opens the dialog on that tab. */
+.vd-row {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+.vd-row:first-child { margin-top: 0; }
+.vd-sum {
+  display: grid;
+  gap: 2px;
+  padding: 9px 11px;
+  min-width: 0;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  cursor: pointer;
+  transition: border-color var(--fast), background var(--fast);
+}
+.vd-sum:hover { border-color: var(--accent-line); background: var(--surface-3); }
+.vd-sum > span {
+  font-size: 0.64rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.vd-sum > strong {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The rest of the group under its headline value — the read and the master
+   under the voice, the transition under the look. One line, clipped: the
+   tile is a readout and must not change height as settings change. */
+.vd-sum > em {
+  font-style: normal;
+  font-size: 0.71rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A group that is switched off. Still readable, still opens — being off is
+   a setting, and the tile is where you turn it back on. */
+.vd-sum.off > strong { color: var(--muted); font-weight: 500; }
+
+/* The dialog's middle: the controls scroll, the heading and Done do not. */
+.sheet-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  margin-top: 2px;
+  padding-right: 2px;
+}
+.sheet-body > .set-grid:first-child { margin-top: 10px; }
+
+.pick-x {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background var(--fast), color var(--fast);
+}
+.pick-x:hover { background: var(--surface-2); color: var(--fg); }
+
+.pick-note { margin: 6px 0 0; font-size: 0.74rem; line-height: 1.45; color: var(--muted); }
+
+.pick-search {
+  margin-top: 9px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--fg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.pick-search:focus-visible { border-color: var(--accent-line); outline: none; }
+
+.pick-list { margin-top: 8px; overflow-y: auto; }
+.pick-list:focus-visible { outline: none; }
+.pick-group + .pick-group { margin-top: 9px; }
+.pick-group > h4 {
+  margin: 0 0 4px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  text-align: left;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background var(--fast), border-color var(--fast);
+}
+.pick-row.at { background: var(--surface-2); }
+.pick-row.chosen { background: var(--accent-soft); border-color: var(--accent-line); }
+.pick-row-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.pick-row-main > strong { font-size: 0.83rem; font-weight: 600; }
+/* The dialog is where the whole sentence goes, so this one wraps. */
+.pick-row-main > small { font-size: 0.73rem; line-height: 1.4; color: var(--fg-soft); }
+.pick-tag {
+  flex: none;
+  font-style: normal;
+  font-size: 0.68rem;
+  color: var(--muted);
+  padding: 2px 6px;
+  background: var(--surface-2);
+  border-radius: var(--r-pill);
+}
+.pick-tick { flex: none; font-style: normal; color: var(--accent); font-size: 0.8rem; }
+
+.pick-empty { margin: 10px 2px; font-size: 0.78rem; line-height: 1.5; color: var(--muted); }

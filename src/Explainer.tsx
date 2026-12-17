@@ -18,7 +18,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
-import { DEFAULT_THEME, LessonColours, type LessonTheme } from "./LessonColours";
+import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
+import { DEFAULT_THEME, LessonColours, paletteName, type LessonTheme } from "./LessonColours";
+import { Sheet } from "./Sheet";
 import {
   cancelJob,
   eventsUrl,
@@ -26,7 +28,6 @@ import {
   explainerUrl,
   getExplainers,
   getNarration,
-  getShortsConfig,
   startExplainer,
   startExplainerVoice,
   startRetime,
@@ -34,7 +35,6 @@ import {
   type ExplainerItem,
   type ExplainerStyle,
   type NarrationLine,
-  type ShortsConfig,
 } from "./shortsApi";
 
 const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese"];
@@ -103,8 +103,14 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
 
 export default function Explainer() {
   const [styles, setStyles] = useState<ExplainerStyle[]>([]);
-  const [config, setConfig] = useState<ShortsConfig | null>(null);
-  const [voice, setVoice] = useKept("voice", "female");
+  /*
+   * The app's one voice setting.
+   *
+   * Two names below are this page's own and stay put. `speed` here means
+   * retiming a film that is already rendered; `pace` here is the script's
+   * length multiplier, which is why the voice's own pace comes in renamed.
+   */
+  const { voice, read, energy, master, pace: voicePace } = useVoiceSettings();
   const [language, setLanguage] = useKept("language", "Khmer");
   const [voicing, setVoicing] = useState(false);
   const [script, setScript] = useState<NarrationLine[] | null>(null);
@@ -162,7 +168,6 @@ export default function Explainer() {
 
   useEffect(() => {
     refresh();
-    getShortsConfig().then(setConfig).catch(() => undefined);
   }, [refresh]);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -193,6 +198,8 @@ export default function Explainer() {
       ).filter((n) => n >= chosen.min && n <= chosen.max)
     : [];
   const length = chosen ? (seconds >= chosen.min && seconds <= chosen.max ? seconds : chosen.seconds) : seconds;
+  // What each tile says it is set to, in the words the controls use.
+  const formatLabel = FORMATS.find((f) => f.key === format)?.label ?? format;
   const elapsed = began ? Math.floor((now - began) / 1000) : 0;
   const clock = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}`;
 
@@ -256,7 +263,7 @@ export default function Explainer() {
         voiceover: voiceOn
           ? {
               language,
-              voice: { key: voice },
+              voice: { key: voice, style: read, energy, pace: voicePace, mastering: master },
               captions,
               colours: { highlight, text: "#FFFFFF" },
             }
@@ -337,7 +344,7 @@ export default function Explainer() {
     try {
       const { jobId } = await startExplainerVoice(item.id, {
         language,
-        voice: { key: voice },
+        voice: { key: voice, style: read, energy, pace: voicePace, mastering: master },
         captions,
         colours: { highlight, text: "#FFFFFF" },
         rewrite: how.rewrite,
@@ -549,30 +556,47 @@ export default function Explainer() {
           />
         </label>
 
-        <div className="chips" style={{ marginTop: 10 }}>
-          {styles.map((s) => (
-            <button
-              key={s.key}
-              className={s.key === style ? "chip active" : "chip"}
-              onClick={() => setStyle(s.key)}
-              title={s.blurb}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-        {made && (
-          <p className="hint muted">
-            These decide the <em>next</em> video. Style, length and pace are read while the skill
-            writes it, so they cannot change one that is already made — use “Make another from this
-            brief” on a finished film to carry its words over and render it again.
-          </p>
-        )}
-        {style === "explainer-lesson" && (
-          <LessonColours value={theme} onChange={setTheme} disabled={running} />
-        )}
-        {chosen && (
-          <p className="hint muted">
+        {/*
+          * One tile a group, each opening its own dialog.
+          *
+          * The block used to lay all of it out flat: three unlabelled rows
+          * of chips — the style, the palette and the five colour pickers —
+          * then five dropdowns of different heights in one wrapping row,
+          * then the voice. Three tiles say what the film will be; the
+          * dialogs behind them are where it changes.
+          */}
+        <div className="vd-row">
+          <Sheet
+            label="Style"
+            value={chosen?.label ?? style}
+            detail={
+              style === "explainer-lesson"
+                ? `${paletteName(theme)} palette`
+                : "Written by a skill"
+            }
+            note="How the film is made, and — for a lesson, which the engine draws itself — the colours it is drawn in."
+          >
+            <div className="set-grid">
+          <span className="set-label">Made as</span>
+          <div className="chips">
+            {styles.map((one) => (
+              <button
+                key={one.key}
+                className={one.key === style ? "chip active" : "chip"}
+                onClick={() => setStyle(one.key)}
+                title={one.blurb}
+              >
+                {one.label}
+              </button>
+            ))}
+          </div>
+
+              {style === "explainer-lesson" && (
+                <LessonColours value={theme} onChange={setTheme} disabled={running} />
+              )}
+            </div>
+            {chosen && (
+              <p className="hint muted set-note">
             {chosen.blurb} This one will be {lengthLabel(length)}.
             {style === "explainer-lesson"
               ? " Exactly that: the seconds are divided between the steps before a frame is" +
@@ -580,14 +604,33 @@ export default function Explainer() {
                 " skill here, so it takes minutes rather than an hour."
               : length > 90 &&
                 " That is past what this style is written around, so it will add chapters rather than slow down — and it takes proportionally longer to draw."}
-            {textLanguage === "Khmer" &&
-              " The words on screen carry the story in this style, so they are written in Khmer and set in Kantumruy Pro."}
-          </p>
-        )}
+                {textLanguage === "Khmer" &&
+                  " The words on screen carry the story in this style, so they are written in Khmer and set in Kantumruy Pro."}
+              </p>
+            )}
+            {made && (
+              <p className="hint muted set-note">
+                These decide the <em>next</em> video. Style, length and pace are read while the
+                skill writes it, so they cannot change one that is already made — use “Make
+                another from this brief” on a finished film to carry its words over and render
+                it again.
+              </p>
+            )}
+          </Sheet>
 
-        <div className="shorts-row">
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Shape</span>
+          <Sheet
+            label="The film"
+            /* The shape's bare ratio, not its whole label: "9:16 — a short"
+               and a length together are wider than the tile. */
+            value={`${formatLabel.split(" — ")[0]} · ${lengthLabel(length)}`}
+            detail={`${textLanguage} · ${quality === "draft" ? "Draft" : "Final"}${
+              paceNumber(pace) !== 1 ? ` · ${paceNumber(pace).toFixed(2)}×` : ""
+            }`}
+            note="Its shape, how long it runs, how fast it moves and how carefully it is drawn."
+          >
+            <div className="set-grid">
+          <span className="set-label">Shape</span>
+          <div className="set-ctl">
             <span className="select-wrap">
               <select value={format} onChange={(e) => setFormat(e.target.value)}>
                 {FORMATS.map((f) => (
@@ -597,9 +640,6 @@ export default function Explainer() {
                 ))}
               </select>
             </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Length</span>
             <span className="select-wrap">
               <select value={length} onChange={(e) => setSeconds(Number(e.target.value))}>
                 {lengths.map((n) => (
@@ -614,34 +654,36 @@ export default function Explainer() {
                 ))}
               </select>
             </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>
-              Pace — {paceLabel(paceNumber(pace))}
-              {paceNumber(pace) !== 1 ? ` (${paceNumber(pace).toFixed(2)}×)` : ""}
+          </div>
+
+          <span className="set-label">Pace</span>
+          <div className="set-ctl">
+            <input
+              className="grow"
+              type="range"
+              min={SLOWEST}
+              max={QUICKEST}
+              step={0.05}
+              value={paceNumber(pace)}
+              disabled={running}
+              onChange={(e) => setPace(Number(e.target.value))}
+            />
+            <span className="set-read">
+              <strong>{paceLabel(paceNumber(pace))}</strong>
+              {paceNumber(pace) !== 1 ? ` · ${paceNumber(pace).toFixed(2)}×` : ""}
             </span>
-            <span className="slider-row">
-              <input
-                type="range"
-                min={SLOWEST}
-                max={QUICKEST}
-                step={0.05}
-                value={paceNumber(pace)}
-                disabled={running}
-                onChange={(e) => setPace(Number(e.target.value))}
-              />
-              <button
-                className="btn ghost tiny"
-                type="button"
-                disabled={running || paceNumber(pace) === 1}
-                onClick={() => setPace(1)}
-              >
-                Reset
-              </button>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Words on screen</span>
+            <button
+              className="btn ghost tiny"
+              type="button"
+              disabled={running || paceNumber(pace) === 1}
+              onClick={() => setPace(1)}
+            >
+              Reset
+            </button>
+          </div>
+
+          <span className="set-label">Words on screen</span>
+          <div className="set-ctl">
             <span className="select-wrap">
               <select value={textLanguage} onChange={(e) => setTextLanguage(e.target.value)}>
                 {["Khmer", "English", "Thai", "Vietnamese"].map((l) => (
@@ -649,97 +691,105 @@ export default function Explainer() {
                 ))}
               </select>
             </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Quality</span>
+          </div>
+
+          <span className="set-label">Quality</span>
+          <div className="set-ctl">
             <span className="select-wrap">
               <select
                 value={quality}
                 onChange={(e) => setQuality(e.target.value as "draft" | "final")}
               >
-                <option value="draft">Draft — minutes, no motion blur</option>
-                <option value="final">Final — motion blur, up to an hour</option>
-              </select>
-            </span>
-          </label>
-        </div>
+                    <option value="draft">Draft — minutes, no motion blur</option>
+                    <option value="final">Final — motion blur, up to an hour</option>
+                  </select>
+                </span>
+              </div>
+            </div>
+          </Sheet>
 
-        {/*
-          * The voice is set here rather than after the fact, so one button
-          * gives a finished video: the narration is written against the beat
-          * sheet the moment the render is done, in the same job.
-          */}
-        <h3 className="sub-head">Voice</h3>
-        <div className="shorts-row" style={{ marginTop: 8 }}>
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={voiceOn}
-              onChange={(e) => setVoiceOn(e.target.checked)}
-            />
-            <span>Speak it too</span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Voice</span>
-            <span className="select-wrap">
-              <select
-                value={voice}
-                disabled={!voiceOn}
-                onChange={(e) => setVoice(e.target.value)}
-              >
-                {(config?.voice.voices ?? []).map((v) => (
-                  <option key={v.key} value={v.key}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Spoken in</span>
-            <span className="select-wrap">
-              <select
-                value={language}
-                disabled={!voiceOn}
-                onChange={(e) => setLanguage(e.target.value)}
-              >
-                {LANGUAGES.map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-            </span>
-          </label>
+          {/*
+            * The voice is set here rather than after the fact, so one button
+            * gives a finished video: the narration is written against the
+            * beat sheet the moment the render is done, in the same job.
+            */}
+          <Sheet
+            label="Narration"
+            value={voiceOn ? language : "Silent"}
+            detail={
+              voiceOn
+                ? captions
+                  ? "Spoken, words burnt on"
+                  : "Spoken, no captions"
+                : "The words on screen carry it"
+            }
+            off={!voiceOn}
+            note="Whether it is spoken at all, in what language, and whether the words are burnt onto the picture as they are said."
+          >
+            <div className="set-grid">
+              <span className="set-label">Speak it</span>
+              <div className="set-ctl">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={voiceOn}
+                    onChange={(e) => setVoiceOn(e.target.checked)}
+                  />
+                  <span>{voiceOn ? "On" : "Off — the words on screen carry it"}</span>
+                </label>
+              </div>
+
+              {voiceOn && (
+                <>
+                  <span className="set-label">Spoken in</span>
+                  <div className="set-ctl">
+                    <span className="select-wrap">
+                      <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                        {LANGUAGES.map((l) => (
+                          <option key={l}>{l}</option>
+                        ))}
+                      </select>
+                    </span>
+                  </div>
+
+                  <span className="set-label">Captions</span>
+                  <div className="set-ctl">
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={captions}
+                        onChange={(e) => setCaptions(e.target.checked)}
+                      />
+                      <span>Burn the words on, one at a time</span>
+                    </label>
+                    {captions && (
+                      <label className="swatch">
+                        <input
+                          type="color"
+                          value={highlight}
+                          onChange={(e) => setHighlight(e.target.value)}
+                        />
+                        <span className="muted">Spoken word</span>
+                      </label>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+            <p className="hint muted set-note">
+              {voiceOn
+                ? `The narration is written against the beat sheet the video is built from, so each line lands on its moment. The video's own music steps 14 dB under while it speaks.${captions ? " Burning words on redraws the picture, so that version is re-encoded." : " Without captions the frames are copied untouched."}`
+                : "No voice — the words on screen carry it, which is how this style is designed."}
+              {voiceOn && captions
+                ? " The bottom of the frame is reserved for them while it composes, so nothing it draws ends up underneath."
+                : ""}
+            </p>
+          </Sheet>
+
+          {/* The voice itself is the app's, not this page's, so it keeps its
+              own tile beside the three that are. */}
+          {voiceOn && <VoiceRow />}
         </div>
-        {voiceOn && (
-          <div className="shorts-row" style={{ marginTop: 8 }}>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={captions}
-                onChange={(e) => setCaptions(e.target.checked)}
-              />
-              <span>Burn the words on, one at a time</span>
-            </label>
-            {captions && (
-              <label className="swatch">
-                <input
-                  type="color"
-                  value={highlight}
-                  onChange={(e) => setHighlight(e.target.value)}
-                />
-                <span>Spoken word</span>
-              </label>
-            )}
-          </div>
-        )}
-        <p className="hint muted">
-          {voiceOn
-            ? `The narration is written against the beat sheet the video is built from, so each line lands on its moment. The video's own music steps 14 dB under while it speaks.${captions ? " Burning words on redraws the picture, so that version is re-encoded." : " Without captions the frames are copied untouched."}`
-            : "No voice — the words on screen carry it, which is how this style is designed."}
-          {voiceOn && captions
-            ? " The bottom of the frame is reserved for them while it composes, so nothing it draws ends up underneath."
-            : ""}
-        </p>
       </Block>
 
       <Block

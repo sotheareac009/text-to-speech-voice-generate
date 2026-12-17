@@ -16,10 +16,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
+import { Sheet } from "./Sheet";
+import {
+  CAPTION_STYLES,
+  HIGHLIGHTS,
+  IMAGE_STYLES,
+  TRANSITIONS,
+  TRANSITION_SPEEDS,
+} from "./renderLook.ts";
 import { Publish } from "./Publish";
 import { Social } from "./Social";
 import { SaveFolder } from "./SaveFolder";
 import { Preview } from "./Preview";
+import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
+import * as voiceStore from "./voiceSettings.ts";
 import {
   deleteShort,
   filePath,
@@ -27,7 +37,6 @@ import {
   eventsUrl,
   getShorts,
   getShortsConfig,
-  research,
   sameShort,
   sayAgain,
   startRender,
@@ -44,15 +53,12 @@ import {
   type SceneShot,
   videoUrl,
   writeScript,
-  type Niche,
   type Scene,
   type Script,
   type ShortsConfig,
-  type ShortsVoice,
   type ShortVideo,
 } from "./shortsApi";
 
-const PLATFORMS = ["TikTok", "YouTube Shorts", "Instagram Reels"];
 const LENGTHS = [30, 45, 60, 90, 120, 180, 240, 300];
 
 /** How a length reads to a person: seconds up to a minute, then minutes. */
@@ -98,57 +104,6 @@ const TONES = [
   "Dramatic and cinematic",
   "Funny and light",
 ];
-const IMAGE_STYLES = [
-  { key: "cinematic documentary photography, warm light", label: "Documentary" },
-  { key: "cinematic film still, shallow depth of field, dramatic light", label: "Cinematic" },
-  { key: "anime illustration, vivid colours, detailed background", label: "Anime" },
-  { key: "3D render, soft studio light, octane", label: "3D" },
-  { key: "photorealistic photograph, natural light, 50mm", label: "Photo" },
-  { key: "minimal flat illustration, two colours, lots of negative space", label: "Minimal" },
-];
-const CAPTION_STYLES = [
-  { key: "pop", label: "Pop + highlight" },
-  { key: "minimal", label: "Minimal" },
-  { key: "boxed", label: "Boxed" },
-] as const;
-/**
- * What happens between one scene and the next.
- *
- * The same names the engine knows; it checks them again and falls back to a
- * cut, so a stale page cannot ask for something that is not there.
- */
-const TRANSITIONS = [
-  { key: "cut", label: "Cut" },
-  { key: "dissolve", label: "Dissolve" },
-  { key: "black", label: "Dip to black" },
-  { key: "flash", label: "Flash" },
-  { key: "zoomin", label: "Zoom in" },
-  { key: "zoomout", label: "Zoom out" },
-  { key: "slide", label: "Slide up" },
-  { key: "across", label: "Slide across" },
-  { key: "wipe", label: "Soft wipe" },
-  { key: "iris", label: "Iris" },
-  { key: "whip", label: "Whip" },
-] as const;
-
-/** How long one transition takes. */
-const TRANSITION_SPEEDS = [
-  { seconds: 0.25, label: "Quick" },
-  { seconds: 0.4, label: "Normal" },
-  { seconds: 0.7, label: "Slow" },
-] as const;
-
-/** Ready-made highlight colours; the first is the one funshort uses. */
-const HIGHLIGHTS = [
-  { hex: "#FCE401", label: "Funshort yellow" },
-  { hex: "#FF8A00", label: "Orange" },
-  { hex: "#00E5A0", label: "Mint" },
-  { hex: "#4FC3FF", label: "Sky" },
-  { hex: "#FF4FD8", label: "Pink" },
-  { hex: "#FFFFFF", label: "White" },
-];
-
-const READS = ["narrative", "funny", "promo", "friendly", "premium", "announcer", "heartfelt", "testimonial"];
 const MOODS = ["upbeat", "calm", "dramatic", "mysterious", "inspiring"] as const;
 
 /**
@@ -236,12 +191,6 @@ export default function Shorts() {
   const [offline, setOffline] = useState("");
   const [error, setError] = useState("");
 
-  const [interest, setInterest] = useState("");
-  const [platform, setPlatform] = useState(PLATFORMS[0]);
-  const [web, setWeb] = useState(false);
-  const [niches, setNiches] = useState<Niche[]>([]);
-  const [researching, setResearching] = useState(false);
-
   const [idea, setIdea] = useState("");
   const [seconds, setSeconds] = useKept("seconds", 45);
   const [tone, setTone] = useKept("tone", TONES[0]);
@@ -285,21 +234,13 @@ export default function Shorts() {
   /** Which language is being said again right now, while writing. */
   const [saying, setSaying] = useState("");
 
-  const [voice, setVoice] = useKept("voice", "female");
   /*
-   * Directed by default. This has been both ways, and the measurement that
-   * decided it the first time only told half the story:
-   *
-   *   directed     pitch drifts 73.8 Hz between scenes, 144.3 Hz range within
-   *   undirected   drifts 29.7 Hz between scenes, 111.3 Hz range within
-   *
-   * Undirected is steadier and flatter — and flat is what a listener calls
-   * robotic. Steadiness is a number; expression is the thing people actually
-   * hear, so the performance wins and the drift is a known cost.
+   * The voice, the read, the master, the pace and the speed are the app's,
+   * not this page's. They were five `useKept` entries here, five more on
+   * Batch and three on Explainer, so the same question had three answers
+   * depending on which tab you were looking at. See voiceSettings.ts.
    */
-  const [read, setRead] = useKept("read", "narrative");
-  const [pace, setPace] = useKept("pace", "natural");
-  const [speed, setSpeed] = useKept("speed", 1);
+  const { voice, read, energy, master, pace, speed } = useVoiceSettings();
   const [imageStyle, setImageStyle] = useKept("imageStyle", IMAGE_STYLES[0].key);
   const [transition, setTransition] = useKept("transition", "dissolve");
   const [transSeconds, setTransSeconds] = useKept("transSeconds", 0.4);
@@ -462,8 +403,6 @@ export default function Shorts() {
     );
   }
 
-  const voices: ShortsVoice[] = config?.voice.voices ?? [];
-  const groups = [...new Set(voices.map((v) => v.group))];
   const blocked = !!config && (!config.ffmpeg.ok || !config.voice.ok || !config.claude.ok);
 
   /*
@@ -497,6 +436,11 @@ export default function Shorts() {
   const runtime = script ? estimateSeconds(script) : 0;
   // Pictures belong to the script they were drawn for. A rewritten script has
   // different scenes, so showing the old pictures beside it would be a lie.
+  // What each tile says it is set to, in the words the controls use.
+  const lookLabel = IMAGE_STYLES.find((one) => one.key === imageStyle)?.label ?? "Custom";
+  const transitionLabel = TRANSITIONS.find((one) => one.key === transition)?.label ?? transition;
+  const captionLabel = CAPTION_STYLES.find((one) => one.key === capStyle)?.label ?? capStyle;
+
   const ready = !!script && shots.length === script.scenes.length;
   const shotFor = new Map(shots.map((shot) => [shot.index, shot]));
   // Only the takes spoken for the language on screen. One from another
@@ -544,19 +488,6 @@ export default function Shorts() {
         setSaying("");
       }
     })();
-  }
-
-  async function run<T>(job: () => Promise<T>, busy: (on: boolean) => void, after?: (r: T) => void) {
-    setError("");
-    busy(true);
-    try {
-      const result = await job();
-      after?.(result);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      busy(false);
-    }
   }
 
   /** Change the script on screen, leaving the other languages alone. */
@@ -827,7 +758,7 @@ export default function Shorts() {
         project: project || undefined,
         index,
         text: script.scenes[index].text,
-        voice: { key: voice, style: read, energy: 3, pace, mastering: "broadcast", speed },
+        voice: { key: voice, style: read, energy, pace, mastering: master, speed },
       });
       // The first line spoken is what starts the project when no pictures
       // have been drawn; the pictures then join the same one.
@@ -914,10 +845,15 @@ export default function Shorts() {
     );
     setFreshVoice(false);
     if (made?.voice) {
-      setVoice(made.voice.key);
-      setRead(made.voice.style ?? "");
-      setPace(made.voice.pace ?? "natural");
-      setSpeed(made.voice.speed ?? 1);
+      // Loading an old video sets the app's voice to the one it was spoken
+      // with, which is the point of loading it: the next render matches.
+      voiceStore.set({
+        voice: made.voice.key,
+        read: made.voice.style ?? voiceStore.DEFAULTS.read,
+        master: made.voice.mastering ?? voiceStore.DEFAULTS.master,
+        pace: made.voice.pace ?? voiceStore.DEFAULTS.pace,
+        speed: made.voice.speed ?? voiceStore.DEFAULTS.speed,
+      });
     }
     if (made?.visuals?.style !== undefined) setImageStyle(made.visuals.style);
     if (made?.transition) {
@@ -957,7 +893,7 @@ export default function Shorts() {
         // possibly edited. The engine uses these rather than saying it
         // again itself, so what was approved is what gets rendered.
         scripts: written.map((name) => ({ language: name, script: byLang[name] })),
-        voice: { key: voice, style: read, energy: 3, pace, mastering: "broadcast", speed },
+        voice: { key: voice, style: read, energy, pace, mastering: master, speed },
         visuals: { style: imageStyle },
         transition: { name: transition, seconds: transSeconds },
         captions: {
@@ -1089,280 +1025,268 @@ export default function Shorts() {
       {/* ── 1 ───────────────────────────────────────────────────────────── */}
       <Block
         fold
-        title="Find a niche"
-        note="Optional — Claude suggests niches and specific video ideas for them. Skip it if you already know what to make."
-      >
-        <div className="shorts-row">
-          <label className="field grow" style={{ marginTop: 0 }}>
-            <span>Broad interest</span>
-            <input
-              type="text"
-              value={interest}
-              onChange={(e) => setInterest(e.target.value)}
-              placeholder="Khmer food, history, money…"
-            />
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Platform</span>
-            <span className="select-wrap">
-              <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
-                {PLATFORMS.map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </span>
-          </label>
-        </div>
-        <div className="setup-row">
-          <label className="switch">
-            <input type="checkbox" checked={web} onChange={(e) => setWeb(e.target.checked)} />
-            <span>Search the web (slower)</span>
-          </label>
-          <button
-            className="btn ghost"
-            disabled={researching}
-            onClick={() =>
-              run(
-                () => research(interest, platform, web),
-                setResearching,
-                (r) => setNiches(r.niches),
-              )
-            }
-          >
-            {researching ? "Researching…" : "Research niches"}
-          </button>
-        </div>
-
-        {niches.length > 0 && (
-          <div className="niches">
-            {niches.map((niche) => (
-              <div className="niche" key={niche.name}>
-                <strong>{niche.name}</strong>
-                <p className="hint muted" style={{ margin: "4px 0 0" }}>
-                  {niche.why}
-                </p>
-                <ul>
-                  {niche.ideas.map((text) => (
-                    <li key={text}>
-                      <button className="linkish" onClick={() => setIdea(text)}>
-                        {text}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        )}
-      </Block>
-
-      {/* ── 2 ───────────────────────────────────────────────────────────── */}
-      <Block
-        fold
         title="Voice, visuals & captions"
-        note="The voice list is this app's own — built-in voices and anything you have cloned. A directed read performs each scene, which is livelier but lets the voice drift a little between them; undirected is steadier and flatter."
+        note="Four settings, four dialogs. Each tile says what this render will use; click it to change it."
       >
-        <div className="shorts-row">
-          <label className="field grow" style={{ marginTop: 0 }}>
-            <span>Voice</span>
-            <span className="select-wrap">
-              <select value={voice} onChange={(e) => setVoice(e.target.value)}>
-                {groups.map((group) => (
-                  <optgroup key={group} label={group}>
-                    {voices
-                      .filter((v) => v.group === group)
-                      .map((v) => (
-                        <option key={v.key} value={v.key}>
-                          {v.label}
-                        </option>
+        {/*
+          * One tile a group, each opening its own dialog.
+          *
+          * These were three groups of controls laid out flat, which filled a
+          * screen with things that are set once and left — the look, the
+          * transition, the caption colours, the music bed. A tile says what
+          * the group is set to; the dialog behind it is where that changes.
+          */}
+        <div className="vd-row">
+          <VoiceRow />
+
+          <Sheet
+            label="Visuals"
+            value={lookLabel}
+            detail={
+              transition === "cut"
+                ? "Hard cuts"
+                : `${transitionLabel} · ${transSeconds}s`
+            }
+            note="What the pictures look like, and what happens between one scene and the next."
+          >
+            <div className="set-grid">
+              <span className="set-label">Look</span>
+              <div className="chips">
+                {IMAGE_STYLES.map((one) => (
+                  <button
+                    key={one.key}
+                    className={one.key === imageStyle ? "chip active" : "chip"}
+                    onClick={() => setImageStyle(one.key)}
+                  >
+                    {one.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="set-label">Between scenes</span>
+              <div className="set-ctl">
+                <span className="select-wrap">
+                  <select value={transition} onChange={(e) => setTransition(e.target.value)}>
+                    {TRANSITIONS.map((t) => (
+                      <option key={t.key} value={t.key}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+                <span className="select-wrap">
+                  <select
+                    value={transSeconds}
+                    disabled={transition === "cut"}
+                    onChange={(e) => setTransSeconds(Number(e.target.value))}
+                  >
+                    {TRANSITION_SPEEDS.map((one) => (
+                      <option key={one.seconds} value={one.seconds}>
+                        {one.label} — {one.seconds}s
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </div>
+            </div>
+            <p className="hint muted set-note">
+              {transition === "cut"
+                ? "Scenes cut straight from one to the next — the quickest to render."
+                : "Centred on the cut: every scene still starts at the same second it would with hard cuts."}
+            </p>
+          </Sheet>
+
+          <Sheet
+            label="Captions"
+            value={capOn ? captionLabel : "Off"}
+            detail={capOn ? `${capPosition === "middle" ? "Middle" : "Bottom"}${capUpper ? " · CAPS" : ""}` : "Nothing burnt on"}
+            off={!capOn}
+            note="The spoken words burnt onto the picture, one at a time as they are said."
+          >
+            <div className="set-grid">
+              <span className="set-label">Burn in</span>
+              <div className="set-ctl">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={capOn}
+                    onChange={(e) => setCapOn(e.target.checked)}
+                  />
+                  <span>{capOn ? "On" : "Off — the picture is rendered clean"}</span>
+                </label>
+              </div>
+
+              {capOn && (
+                <>
+                  <span className="set-label">Style</span>
+                  <div className="set-ctl">
+                    <div className="segmented small">
+                      {CAPTION_STYLES.map((one) => (
+                        <button
+                          key={one.key}
+                          className={one.key === capStyle ? "seg active" : "seg"}
+                          onClick={() => setCapStyle(one.key)}
+                        >
+                          {one.label}
+                        </button>
                       ))}
-                  </optgroup>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Read as</span>
-            <span className="select-wrap">
-              <select value={read} onChange={(e) => setRead(e.target.value)}>
-                <option value="">Undirected — steadier, flatter</option>
-                {READS.map((r) => (
-                  <option key={r}>{r}</option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Pace</span>
-            <span className="select-wrap">
-              <select value={pace} onChange={(e) => setPace(e.target.value)}>
-                {["slow", "natural", "fast"].map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="knob" style={{ flex: "1 1 160px" }}>
-            <span>
-              Speed — <strong>{speed.toFixed(2)}×</strong>
-            </span>
-            <input
-              type="range"
-              min={0.75}
-              max={1.5}
-              step={0.05}
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
-            />
-          </label>
+                    </div>
+                  </div>
+
+                  <span className="set-label">Position</span>
+                  <div className="set-ctl">
+                    <div className="segmented small">
+                      {(["middle", "bottom"] as const).map((one) => (
+                        <button
+                          key={one}
+                          className={one === capPosition ? "seg active" : "seg"}
+                          onClick={() => setCapPosition(one)}
+                        >
+                          {one === "middle" ? "Middle" : "Bottom"}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={capUpper}
+                        onChange={(e) => setCapUpper(e.target.checked)}
+                      />
+                      <span>UPPERCASE (Latin only)</span>
+                    </label>
+                  </div>
+
+                  <span className="set-label">Spoken word</span>
+                  <div className="set-ctl">
+                    <label className="swatch">
+                      <input
+                        type="color"
+                        value={capHighlight}
+                        onChange={(e) => setCapHighlight(e.target.value)}
+                      />
+                    </label>
+                    <div className="chips">
+                      {HIGHLIGHTS.map((colour) => (
+                        <button
+                          key={colour.hex}
+                          className={
+                            colour.hex === capHighlight.toUpperCase() ? "chip active" : "chip"
+                          }
+                          title={colour.label}
+                          onClick={() => setCapHighlight(colour.hex)}
+                        >
+                          <span className="dab" style={{ background: colour.hex }} />
+                          {colour.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <span className="set-label">Other words</span>
+                  <div className="set-ctl">
+                    <label className="swatch">
+                      <input
+                        type="color"
+                        value={capText}
+                        onChange={(e) => setCapText(e.target.value)}
+                      />
+                      <span className="muted">Behind the word being said</span>
+                    </label>
+                  </div>
+                </>
+              )}
+            </div>
+          </Sheet>
+
+          <Sheet
+            label="Music"
+            value={musicOn ? (musicFile ? "Your file" : "Generated bed") : "Off"}
+            detail={
+              musicOn
+                ? musicVolume > 0
+                  ? `${Math.round(musicVolume * 100)}% · ${Math.round(-20 * Math.log10(musicVolume))} dB under`
+                  : "Silent"
+                : "The voice alone"
+            }
+            off={!musicOn}
+            note="A bed under the voice: one generated from the script's mood, or a file of your own."
+          >
+            <div className="set-grid">
+              <span className="set-label">Music</span>
+              <div className="set-ctl">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={musicOn}
+                    onChange={(e) => setMusicOn(e.target.checked)}
+                  />
+                  <span>{musicOn ? "On" : "Off — the voice alone"}</span>
+                </label>
+              </div>
+
+              {musicOn && (
+                <>
+                  <span className="set-label">Track</span>
+                  <div className="set-ctl">
+                    <button
+                      className="btn ghost tiny"
+                      onClick={() => musicRef.current?.click()}
+                      disabled={rendering}
+                    >
+                      Choose a file…
+                    </button>
+                    <span className={musicFile ? "sample-name ok" : "sample-name"}>
+                      {musicFile ? `✓ ${musicFile.name}` : "None — a bed is generated here"}
+                    </span>
+                    {musicFile && (
+                      <button className="btn ghost tiny" onClick={() => setMusicFile(null)}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+
+                  <span className="set-label">Volume</span>
+                  <div className="set-ctl">
+                    <input
+                      className="grow"
+                      type="range"
+                      min={0}
+                      max={0.5}
+                      step={0.01}
+                      value={musicVolume}
+                      onChange={(e) => setMusicVolume(Number(e.target.value))}
+                    />
+                    {/* The reading is the live one. A worked example used to
+                        be printed in the paragraph below — "20% is 14 dB
+                        under" — which contradicted the slider at every
+                        other setting. */}
+                    <span className="set-read">
+                      {musicVolume > 0 ? (
+                        <>
+                          <strong>{Math.round(musicVolume * 100)}%</strong> ·{" "}
+                          {Math.round(-20 * Math.log10(musicVolume))} dB under
+                        </>
+                      ) : (
+                        "Silent"
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+            {musicOn && (
+              <p className="hint muted set-note">
+                Any length — it starts at the strongest part of the track, loops or is cut to
+                fit, and fades up from silence. It is brought to the voice's own loudness first,
+                so the slider is a real distance under the voice rather than a fraction of
+                whatever the track was mastered at, and it comes back up in the gaps on its own.
+              </p>
+            )}
+          </Sheet>
         </div>
 
-        <h3 className="sub-head">Visuals</h3>
-        <div className="chips" style={{ marginTop: 10 }}>
-          {IMAGE_STYLES.map((style) => (
-            <button
-              key={style.key}
-              className={style.key === imageStyle ? "chip active" : "chip"}
-              onClick={() => setImageStyle(style.key)}
-            >
-              {style.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="shorts-row" style={{ marginTop: 12 }}>
-          <label className="field grow" style={{ marginTop: 0 }}>
-            <span>Between scenes</span>
-            <span className="select-wrap">
-              <select value={transition} onChange={(e) => setTransition(e.target.value)}>
-                {TRANSITIONS.map((t) => (
-                  <option key={t.key} value={t.key}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Length</span>
-            <span className="select-wrap">
-              <select
-                value={transSeconds}
-                disabled={transition === "cut"}
-                onChange={(e) => setTransSeconds(Number(e.target.value))}
-              >
-                {TRANSITION_SPEEDS.map((s) => (
-                  <option key={s.seconds} value={s.seconds}>
-                    {s.label} — {s.seconds}s
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-        </div>
-        <p className="hint muted">
-          {transition === "cut"
-            ? "Scenes cut straight from one to the next — the quickest to render."
-            : "Centred on the cut: every scene still starts at the same second it would with hard cuts."}
-        </p>
-
-        <h3 className="sub-head">Captions</h3>
-        <div className="shorts-row" style={{ marginTop: 10 }}>
-          <label className="switch">
-            <input type="checkbox" checked={capOn} onChange={(e) => setCapOn(e.target.checked)} />
-            <span>Burn in</span>
-          </label>
-          <div className="segmented small">
-            {CAPTION_STYLES.map((s) => (
-              <button
-                key={s.key}
-                className={s.key === capStyle ? "seg active" : "seg"}
-                onClick={() => setCapStyle(s.key)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-          <div className="segmented small">
-            {(["middle", "bottom"] as const).map((p) => (
-              <button
-                key={p}
-                className={p === capPosition ? "seg active" : "seg"}
-                onClick={() => setCapPosition(p)}
-              >
-                {p === "middle" ? "Middle" : "Bottom"}
-              </button>
-            ))}
-          </div>
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={capUpper}
-              onChange={(e) => setCapUpper(e.target.checked)}
-            />
-            <span>UPPERCASE (Latin only)</span>
-          </label>
-        </div>
-
-        <div className="shorts-row" style={{ marginTop: 12 }}>
-          <label className="swatch">
-            <input
-              type="color"
-              value={capHighlight}
-              onChange={(e) => setCapHighlight(e.target.value)}
-            />
-            <span>Spoken word</span>
-          </label>
-          <label className="swatch">
-            <input type="color" value={capText} onChange={(e) => setCapText(e.target.value)} />
-            <span>Other words</span>
-          </label>
-          <div className="chips" style={{ marginTop: 0 }}>
-            {HIGHLIGHTS.map((colour) => (
-              <button
-                key={colour.hex}
-                className={colour.hex === capHighlight.toUpperCase() ? "chip active" : "chip"}
-                title={colour.label}
-                onClick={() => setCapHighlight(colour.hex)}
-              >
-                <span className="dab" style={{ background: colour.hex }} />
-                {colour.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <h3 className="sub-head">Music</h3>
-        <div className="shorts-row" style={{ marginTop: 10 }}>
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={musicOn}
-              onChange={(e) => setMusicOn(e.target.checked)}
-            />
-            <span>{musicFile ? "Music under the voice" : "Ambient bed, generated here"}</span>
-          </label>
-          <label className="knob" style={{ flex: "1 1 240px" }}>
-            <span>
-              Volume — <strong>{Math.round(musicVolume * 100)}%</strong>{" "}
-              <span className="muted">
-                {musicVolume > 0
-                  ? `${Math.round(-20 * Math.log10(musicVolume))} dB under the voice while it speaks`
-                  : "silent"}
-              </span>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={0.5}
-              step={0.01}
-              value={musicVolume}
-              disabled={!musicOn}
-              onChange={(e) => setMusicVolume(Number(e.target.value))}
-            />
-          </label>
-        </div>
-
+        {/* Outside every dialog, because a file box inside one that is torn
+            down on Done would lose the pick it was in the middle of. */}
         <input
           ref={musicRef}
           type="file"
@@ -1379,31 +1303,15 @@ export default function Shorts() {
             }
           }}
         />
-        <div className="sample-row">
-          <button className="btn ghost" onClick={() => musicRef.current?.click()} disabled={rendering}>
-            Choose a music file…
-          </button>
-          <span className={musicFile ? "sample-name ok" : "sample-name"}>
-            {musicFile ? `✓ ${musicFile.name}` : "None — the generated bed is used"}
-          </span>
-          {musicFile && (
-            <button className="btn ghost tiny" onClick={() => setMusicFile(null)}>
-              Remove
-            </button>
-          )}
-        </div>
-        <p className="hint muted">
-          Any length — it starts at the strongest part of the track, loops or is cut to fit, and
-          fades up from silence. It is brought to the voice's own loudness first, so the slider is
-          a real distance under the voice rather than a fraction of whatever the track was
-          mastered at. 20% is 14 dB under while a line is being spoken — a bed you hear without
-          listening for it — and it comes back up in the gaps on its own.
-        </p>
 
-        <SaveFolder value={saveTo} onChange={setSaveTo} disabled={rendering} />
+        {/* A rule rather than a heading: SaveFolder names itself, and a
+            heading over it would have said the same thing twice. */}
+        <div className="set-divide">
+          <SaveFolder value={saveTo} onChange={setSaveTo} disabled={rendering} />
+        </div>
       </Block>
 
-      {/* ── 3 ───────────────────────────────────────────────────────────── */}
+      {/* ── 2 ───────────────────────────────────────────────────────────── */}
       <Block
         fold
         title="Script"
@@ -1807,7 +1715,7 @@ export default function Shorts() {
         )}
       </Block>
 
-      {/* ── 4 ───────────────────────────────────────────────────────────── */}
+      {/* ── 3 ───────────────────────────────────────────────────────────── */}
       <Block
         fold
         title="Render"

@@ -9,13 +9,14 @@
  *
  * So this is a tab of its own rather than a mode of that one. Nothing here
  * shows you a script or a scene: the ideas go in, and finished videos come
- * out, as many as there were ideas. Same engine, same settings, same quality
- * — the only thing given up is the chance to redraw a frame, which is the
- * whole reason to do it this way.
+ * out, as many as there were ideas. Same engine, same quality — the only
+ * thing given up is the chance to redraw a frame, which is the whole reason
+ * to do it this way.
  *
- * The Shorts tab is deliberately not touched by any of this. The option lists
- * and the two little helpers below are copies of the ones in Shorts.tsx for
- * that reason; if a list changes there, change it here too.
+ * Its settings are its own. The option lists are shared, in renderLook.ts,
+ * so the two tabs cannot offer different transitions; what each is set to is
+ * kept per tab. The one exception is the voice, which is one setting for the
+ * whole app — see voiceSettings.ts.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +26,15 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Publish } from "./Publish";
 import { Social } from "./Social";
 import { Block } from "./Block";
+import { Sheet } from "./Sheet";
+import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
+import {
+  CAPTION_STYLES,
+  HIGHLIGHTS,
+  IMAGE_STYLES,
+  TRANSITIONS,
+  TRANSITION_SPEEDS,
+} from "./renderLook.ts";
 import { SaveFolder } from "./SaveFolder";
 import {
   cancelJob,
@@ -34,6 +44,7 @@ import {
   getShortsConfig,
   MOST_IDEAS,
   startBatch,
+  uploadFile,
   videoUrl,
   type BatchResult,
   type BatchStep,
@@ -50,30 +61,6 @@ const TONES = [
   "Dramatic and cinematic",
   "Funny and light",
 ];
-const IMAGE_STYLES = [
-  { key: "cinematic documentary photography, warm light", label: "Documentary" },
-  { key: "cinematic film still, shallow depth of field, dramatic light", label: "Cinematic" },
-  { key: "anime illustration, vivid colours, detailed background", label: "Anime" },
-  { key: "3D render, soft studio light, octane", label: "3D" },
-  { key: "photorealistic photograph, natural light, 50mm", label: "Photo" },
-  { key: "minimal flat illustration, two colours, lots of negative space", label: "Minimal" },
-];
-const CAPTION_STYLES = [
-  { key: "pop", label: "Pop + highlight" },
-  { key: "minimal", label: "Minimal" },
-  { key: "boxed", label: "Boxed" },
-] as const;
-const READS = [
-  "narrative",
-  "funny",
-  "promo",
-  "friendly",
-  "premium",
-  "announcer",
-  "heartfelt",
-  "testimonial",
-];
-
 /** How a length reads to a person: seconds up to a minute, then minutes. */
 function lengthLabel(s: number): string {
   if (s < 60) return `~${s} seconds`;
@@ -102,13 +89,15 @@ function spell(minutes: number): string {
 }
 
 /**
- * A setting that survives the app closing.
+ * A setting that survives the app closing, kept for this tab alone.
  *
- * The same keys the Shorts tab uses for the things that are preferences
- * rather than decisions about one video — the voice, the read, the caption
- * colours, the music level — so a batch sounds and looks like the shorts
- * already made here. What a batch is *about* gets keys of its own, so
- * choosing three minutes for a batch does not change the Shorts tab.
+ * These used to be the Shorts tab's own keys, so the two tabs shared a look:
+ * change the caption colour for a batch and the next short changed with it.
+ * Only the voice is shared now — it is one setting for the whole app, in
+ * voiceSettings.ts — and everything else a batch is made with is its own.
+ *
+ * A setup made before the two were separated is copied across once, by
+ * splitFromShorts below, so the split costs nothing that was already set.
  */
 /**
  * What the languages list starts as, for somebody who already had one chosen.
@@ -129,10 +118,57 @@ function firstLanguages(older: string): string[] {
   return [LANGUAGES[0]];
 }
 
+/**
+ * What the two tabs used to share, as this tab's key and the old shared one.
+ *
+ * Copied across once, at startup, and never read again — a *fallback* to the
+ * shared key would not do: until this tab had written a key of its own it
+ * would still be following the Shorts tab, which is the thing being undone.
+ */
+const WAS_SHARED: [string, string][] = [
+  ["ideaList", "shorts.batchIdeaList"],
+  ["seconds", "shorts.batchSeconds"],
+  ["tone", "shorts.batchTone"],
+  ...[
+    "langs",
+    "imageStyle",
+    "transition",
+    "transSeconds",
+    "capOn",
+    "capStyle",
+    "capPosition",
+    "capUpper",
+    "capHighlight",
+    "capText",
+    "musicOn",
+    "musicLevel",
+    "saveTo",
+    "musicFile",
+  ].map((key): [string, string] => [key, `shorts.${key}`]),
+];
+
+/** Take a copy of the shared setup, once, so nothing is lost in the split. */
+function splitFromShorts(): void {
+  try {
+    if (localStorage.getItem("batch.split") !== null) return;
+    for (const [mine, shared] of WAS_SHARED) {
+      const had = localStorage.getItem(shared);
+      if (had !== null && localStorage.getItem(`batch.${mine}`) === null) {
+        localStorage.setItem(`batch.${mine}`, had);
+      }
+    }
+    localStorage.setItem("batch.split", "done");
+  } catch {
+    /* storage off: the defaults below are fine */
+  }
+}
+
+splitFromShorts();
+
 function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
   const [value, setValue] = useState<T>(() => {
     try {
-      const stored = localStorage.getItem(`shorts.${key}`);
+      const stored = localStorage.getItem(`batch.${key}`);
       return stored === null ? fallback : (JSON.parse(stored) as T);
     } catch {
       return fallback;
@@ -141,7 +177,7 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
   const keep = (next: T) => {
     setValue(next);
     try {
-      localStorage.setItem(`shorts.${key}`, JSON.stringify(next));
+      localStorage.setItem(`batch.${key}`, JSON.stringify(next));
     } catch {
       /* a private window, or storage turned off: the setting just won't last */
     }
@@ -196,9 +232,9 @@ export default function Batch() {
 
   // One idea per row, in the order they will be made. An empty row is a row
   // waiting to be typed into, not an idea, so there is always at least one.
-  const [ideas, setIdeas] = useKept<string[]>("batchIdeaList", FROM_THE_OLD_BOX);
-  const [seconds, setSeconds] = useKept("batchSeconds", 45);
-  const [tone, setTone] = useKept("batchTone", TONES[0]);
+  const [ideas, setIdeas] = useKept<string[]>("ideaList", FROM_THE_OLD_BOX);
+  const [seconds, setSeconds] = useKept("seconds", 45);
+  const [tone, setTone] = useKept("tone", TONES[0]);
   /*
    * Every language each idea is made in.
    *
@@ -210,11 +246,8 @@ export default function Batch() {
    */
   const [langs, setLangs] = useKept<string[]>("langs", firstLanguages("batchLanguage"));
 
-  // Shared with the Shorts tab on purpose — see useKept above.
-  const [voice, setVoice] = useKept("voice", "female");
-  const [read, setRead] = useKept("read", "narrative");
-  const [pace, setPace] = useKept("pace", "natural");
-  const [speed, setSpeed] = useKept("speed", 1);
+  // The app's one voice setting, not this page's. See voiceSettings.ts.
+  const { voice, read, energy, master, pace, speed } = useVoiceSettings();
   const [imageStyle, setImageStyle] = useKept("imageStyle", IMAGE_STYLES[0].key);
   const [transition, setTransition] = useKept("transition", "dissolve");
   const [transSeconds, setTransSeconds] = useKept("transSeconds", 0.4);
@@ -222,22 +255,25 @@ export default function Batch() {
   const [capStyle, setCapStyle] = useKept<"pop" | "minimal" | "boxed">("capStyle", "pop");
   const [capPosition, setCapPosition] = useKept<"middle" | "bottom">("capPosition", "middle");
   const [capUpper, setCapUpper] = useKept("capUpper", false);
-  const [capHighlight] = useKept("capHighlight", "#FCE401");
-  const [capText] = useKept("capText", "#FFFFFF");
+  const [capHighlight, setCapHighlight] = useKept("capHighlight", "#FCE401");
+  const [capText, setCapText] = useKept("capText", "#FFFFFF");
   const [musicOn, setMusicOn] = useKept("musicOn", true);
   const [musicVolume, setMusicVolume] = useKept("musicLevel", 0.2);
-  // Shared with the Shorts tab on purpose: it is the same folder either way,
-  // and setting it twice would be one more thing to get out of step.
   const [saveTo, setSaveTo] = useKept("saveTo", "");
   /*
-   * The track chosen in the Shorts tab, used here too.
+   * The bed every video in the run is laid over.
    *
-   * Not a control of its own: picking a file is a thing you do once, and the
-   * generated bed it falls back to measured -61 dB in a finished video — not
-   * quiet, absent. A batch that silently dropped the real music would sound
-   * nothing like the shorts made beside it.
+   * This used to be read-only here and taken from whatever the Shorts tab
+   * had, because the two tabs shared their settings. They no longer do, so
+   * it is picked here as well — and it has to be picked somewhere: the
+   * generated bed it falls back to measured −61 dB in a finished video, not
+   * quiet but absent.
    */
-  const [musicFile] = useKept<{ name: string; path: string } | null>("musicFile", null);
+  const [musicFile, setMusicFile] = useKept<{ name: string; path: string } | null>(
+    "musicFile",
+    null,
+  );
+  const musicRef = useRef<HTMLInputElement>(null);
 
   const [running, setRunning] = useState(false);
   const [jobId, setJobId] = useState("");
@@ -331,9 +367,12 @@ export default function Batch() {
     setIdeas(next.length ? next : [""]);
   }
 
-  const voices = config?.voice.voices ?? [];
-  const groups = [...new Set(voices.map((v) => v.group))];
   const blocked = !config?.ffmpeg.ok || !config?.voice.ok || !config?.claude.ok;
+
+  // What each tile says it is set to, in the words the controls use.
+  const lookLabel = IMAGE_STYLES.find((one) => one.key === imageStyle)?.label ?? "Custom";
+  const transitionLabel = TRANSITIONS.find((one) => one.key === transition)?.label ?? transition;
+  const captionLabel = CAPTION_STYLES.find((one) => one.key === capStyle)?.label ?? capStyle;
 
   async function onStart() {
     if (!ready.length || running) return;
@@ -357,7 +396,7 @@ export default function Batch() {
         // this tab always ran; several make one video per language per
         // idea, over one set of pictures. See languages.ts.
         languages: wanted,
-        voice: { key: voice, style: read, energy: 3, pace, mastering: "broadcast", speed },
+        voice: { key: voice, style: read, energy, pace, mastering: master, speed },
         visuals: { style: imageStyle },
         transition: { name: transition, seconds: transSeconds },
         captions: {
@@ -659,169 +698,263 @@ export default function Batch() {
           </div>
         </div>
 
-        <div className="shorts-row">
-          <label className="field grow" style={{ marginTop: 0 }}>
-            <span>Voice</span>
-            <span className="select-wrap">
-              <select value={voice} onChange={(e) => setVoice(e.target.value)}>
-                {groups.map((group) => (
-                  <optgroup key={group} label={group}>
-                    {voices
-                      .filter((v) => v.group === group)
-                      .map((v) => (
-                        <option key={v.key} value={v.key}>
-                          {v.label}
-                        </option>
+        {/*
+          * One tile a group, each opening its own dialog — the same four the
+          * Shorts tab shows, because a batch is made with the same settings.
+          */}
+        <div className="vd-row">
+          <VoiceRow />
+
+          <Sheet
+            label="Visuals"
+            value={lookLabel}
+            detail={transition === "cut" ? "Hard cuts" : `${transitionLabel} · ${transSeconds}s`}
+            note="What the pictures look like, and what happens between one scene and the next. The same for every video in the batch."
+          >
+            <div className="set-grid">
+              <span className="set-label">Look</span>
+              <div className="chips">
+                {IMAGE_STYLES.map((one) => (
+                  <button
+                    key={one.key}
+                    className={one.key === imageStyle ? "chip active" : "chip"}
+                    onClick={() => setImageStyle(one.key)}
+                  >
+                    {one.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="set-label">Between scenes</span>
+              <div className="set-ctl">
+                <span className="select-wrap">
+                  <select value={transition} onChange={(e) => setTransition(e.target.value)}>
+                    {TRANSITIONS.map((one) => (
+                      <option key={one.key} value={one.key}>
+                        {one.label}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+                <span className="select-wrap">
+                  <select
+                    value={transSeconds}
+                    disabled={transition === "cut"}
+                    onChange={(e) => setTransSeconds(Number(e.target.value))}
+                  >
+                    {TRANSITION_SPEEDS.map((one) => (
+                      <option key={one.seconds} value={one.seconds}>
+                        {one.label} — {one.seconds}s
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </div>
+            </div>
+          </Sheet>
+
+          <Sheet
+            label="Captions"
+            value={capOn ? captionLabel : "Off"}
+            detail={
+              capOn
+                ? `${capPosition === "middle" ? "Middle" : "Bottom"}${capUpper ? " · CAPS" : ""}`
+                : "Nothing burnt on"
+            }
+            off={!capOn}
+            note="The spoken words burnt onto the picture, one at a time as they are said."
+          >
+            <div className="set-grid">
+              <span className="set-label">Burn in</span>
+              <div className="set-ctl">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={capOn}
+                    disabled={running}
+                    onChange={(e) => setCapOn(e.target.checked)}
+                  />
+                  <span>{capOn ? "On" : "Off — the pictures are rendered clean"}</span>
+                </label>
+              </div>
+
+              {capOn && (
+                <>
+                  <span className="set-label">Style</span>
+                  <div className="set-ctl">
+                    <div className="segmented small">
+                      {CAPTION_STYLES.map((one) => (
+                        <button
+                          key={one.key}
+                          className={one.key === capStyle ? "seg active" : "seg"}
+                          onClick={() => setCapStyle(one.key)}
+                        >
+                          {one.label}
+                        </button>
                       ))}
-                  </optgroup>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Read</span>
-            <span className="select-wrap">
-              <select value={read} onChange={(e) => setRead(e.target.value)}>
-                <option value="">Undirected</option>
-                {READS.map((r) => (
-                  <option key={r}>{r}</option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Pace</span>
-            <span className="select-wrap">
-              <select value={pace} onChange={(e) => setPace(e.target.value)}>
-                {["natural", "slow", "brisk"].map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Speed</span>
-            <span className="select-wrap">
-              <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-                {[0.9, 1, 1.1, 1.2].map((s) => (
-                  <option key={s} value={s}>
-                    {s}×
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
+                    </div>
+                  </div>
+
+                  <span className="set-label">Position</span>
+                  <div className="set-ctl">
+                    <div className="segmented small">
+                      {(["middle", "bottom"] as const).map((one) => (
+                        <button
+                          key={one}
+                          className={one === capPosition ? "seg active" : "seg"}
+                          onClick={() => setCapPosition(one)}
+                        >
+                          {one === "middle" ? "Middle" : "Bottom"}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="switch">
+                      <input
+                        type="checkbox"
+                        checked={capUpper}
+                        onChange={(e) => setCapUpper(e.target.checked)}
+                      />
+                      <span>UPPERCASE (Latin only)</span>
+                    </label>
+                  </div>
+
+                  <span className="set-label">Spoken word</span>
+                  <div className="set-ctl">
+                    <label className="swatch">
+                      <input
+                        type="color"
+                        value={capHighlight}
+                        onChange={(e) => setCapHighlight(e.target.value)}
+                      />
+                    </label>
+                    <div className="chips">
+                      {HIGHLIGHTS.map((colour) => (
+                        <button
+                          key={colour.hex}
+                          className={
+                            colour.hex === capHighlight.toUpperCase() ? "chip active" : "chip"
+                          }
+                          title={colour.label}
+                          onClick={() => setCapHighlight(colour.hex)}
+                        >
+                          <span className="dab" style={{ background: colour.hex }} />
+                          {colour.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <span className="set-label">Other words</span>
+                  <div className="set-ctl">
+                    <label className="swatch">
+                      <input
+                        type="color"
+                        value={capText}
+                        onChange={(e) => setCapText(e.target.value)}
+                      />
+                      <span className="muted">Behind the word being said</span>
+                    </label>
+                  </div>
+                </>
+              )}
+            </div>
+          </Sheet>
+
+          <Sheet
+            label="Music"
+            value={musicOn ? (musicFile ? "Your file" : "Generated bed") : "Off"}
+            detail={
+              musicOn
+                ? musicVolume > 0
+                  ? `${Math.round(musicVolume * 100)}% · ${Math.round(-20 * Math.log10(musicVolume))} dB under`
+                  : "Silent"
+                : "The voice alone"
+            }
+            off={!musicOn}
+            note="A bed under every video in the run: a file of your own, or one generated from each script's mood."
+          >
+            <div className="set-grid">
+              <span className="set-label">Music</span>
+              <div className="set-ctl">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    checked={musicOn}
+                    disabled={running}
+                    onChange={(e) => setMusicOn(e.target.checked)}
+                  />
+                  <span>{musicOn ? "On" : "Off — the voice alone"}</span>
+                </label>
+              </div>
+
+              {musicOn && (
+                <>
+                  <span className="set-label">Track</span>
+                  <div className="set-ctl">
+                    <button
+                      className="btn ghost tiny"
+                      onClick={() => musicRef.current?.click()}
+                      disabled={running}
+                    >
+                      Choose a file…
+                    </button>
+                    <span className={musicFile ? "sample-name ok" : "sample-name"}>
+                      {musicFile ? `✓ ${musicFile.name}` : "None — a bed is generated here"}
+                    </span>
+                    {musicFile && (
+                      <button className="btn ghost tiny" onClick={() => setMusicFile(null)}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+
+                  <span className="set-label">Volume</span>
+                  <div className="set-ctl">
+                    <input
+                      className="grow"
+                      type="range"
+                      min={0}
+                      max={0.5}
+                      step={0.01}
+                      value={musicVolume}
+                      disabled={running}
+                      onChange={(e) => setMusicVolume(Number(e.target.value))}
+                    />
+                    <span className="set-read">
+                      {musicVolume > 0 ? (
+                        <>
+                          <strong>{Math.round(musicVolume * 100)}%</strong> ·{" "}
+                          {Math.round(-20 * Math.log10(musicVolume))} dB under
+                        </>
+                      ) : (
+                        "Silent"
+                      )}
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          </Sheet>
         </div>
 
-        <div className="shorts-row">
-          <label className="field grow" style={{ marginTop: 0 }}>
-            <span>Pictures</span>
-            <span className="select-wrap">
-              <select value={imageStyle} onChange={(e) => setImageStyle(e.target.value)}>
-                {IMAGE_STYLES.map((s) => (
-                  <option key={s.key} value={s.key}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Captions</span>
-            <span className="select-wrap">
-              <select
-                value={capOn ? capStyle : "off"}
-                onChange={(e) => {
-                  if (e.target.value === "off") setCapOn(false);
-                  else {
-                    setCapOn(true);
-                    setCapStyle(e.target.value as "pop" | "minimal" | "boxed");
-                  }
-                }}
-              >
-                <option value="off">None</option>
-                {CAPTION_STYLES.map((c) => (
-                  <option key={c.key} value={c.key}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Where</span>
-            <span className="select-wrap">
-              <select
-                value={capPosition}
-                disabled={!capOn}
-                onChange={(e) => setCapPosition(e.target.value as "middle" | "bottom")}
-              >
-                <option value="middle">Middle</option>
-                <option value="bottom">Bottom</option>
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Music</span>
-            <span className="select-wrap">
-              <select
-                title={musicFile ? `${musicFile.name}, from the Shorts tab` : "A bed generated from the script's mood"}
-                value={musicOn ? String(musicVolume) : "off"}
-                onChange={(e) => {
-                  if (e.target.value === "off") setMusicOn(false);
-                  else {
-                    setMusicOn(true);
-                    setMusicVolume(Number(e.target.value));
-                  }
-                }}
-              >
-                <option value="off">None</option>
-                <option value="0.1">Quiet</option>
-                <option value="0.2">Normal</option>
-                <option value="0.35">Loud</option>
-              </select>
-            </span>
-          </label>
-        </div>
-
-        <div className="shorts-row">
-          <label className="switch" style={{ marginTop: 0 }}>
-            <input
-              type="checkbox"
-              checked={capUpper}
-              disabled={!capOn}
-              onChange={(e) => setCapUpper(e.target.checked)}
-            />
-            <span>Captions in capitals</span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>Between scenes</span>
-            <span className="select-wrap">
-              <select value={transition} onChange={(e) => setTransition(e.target.value)}>
-                <option value="cut">Cut</option>
-                <option value="dissolve">Dissolve</option>
-                <option value="black">Dip to black</option>
-                <option value="flash">Flash</option>
-                <option value="zoomin">Zoom in</option>
-                <option value="slide">Slide up</option>
-              </select>
-            </span>
-          </label>
-          <label className="field" style={{ marginTop: 0 }}>
-            <span>How long</span>
-            <span className="select-wrap">
-              <select
-                value={transSeconds}
-                disabled={transition === "cut"}
-                onChange={(e) => setTransSeconds(Number(e.target.value))}
-              >
-                <option value={0.25}>Quick</option>
-                <option value={0.4}>Normal</option>
-                <option value={0.7}>Slow</option>
-              </select>
-            </span>
-          </label>
-        </div>
+        {/* Outside the dialog, because one torn down on Done would lose the
+            pick it was in the middle of. */}
+        <input
+          ref={musicRef}
+          type="file"
+          accept="audio/*"
+          hidden
+          onChange={async (e) => {
+            const chosen = e.target.files?.[0];
+            if (!chosen) return;
+            try {
+              setMusicFile({ name: chosen.name, path: await uploadFile(chosen) });
+              setMusicOn(true);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            }
+          }}
+        />
 
         <SaveFolder value={saveTo} onChange={setSaveTo} disabled={running} />
       </Block>

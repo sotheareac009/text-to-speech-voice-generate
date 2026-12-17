@@ -58,6 +58,11 @@ const PARTS: { key: keyof LessonTheme; label: string; hint: string }[] = [
   { key: "text", label: "Words", hint: "Headlines and board text" },
 ];
 
+/** Which preset this is, or "Custom" once a colour has been changed by hand. */
+export function paletteName(theme: LessonTheme): string {
+  return PRESETS.find((preset) => same(preset.theme, theme))?.name ?? "Custom";
+}
+
 const same = (a: LessonTheme, b: LessonTheme) =>
   (Object.keys(a) as (keyof LessonTheme)[]).every(
     (k) => a[k].toLowerCase() === b[k].toLowerCase(),
@@ -72,24 +77,37 @@ export function LessonColours({
   onChange: (theme: LessonTheme) => void;
   disabled?: boolean;
 }) {
+  /*
+   * Two rows of the grid it is dropped into, not a box of its own.
+   *
+   * It used to render its own wrapper, so the presets and the five pickers
+   * floated under the style chips with nothing naming either of them. As a
+   * fragment it inherits the parent's label column and lines up with every
+   * other setting on the page.
+   */
   return (
-    <div className="lesson-colours">
-      <div className="chips">
-        {PRESETS.map((preset) => (
-          <button
-            key={preset.name}
-            className={same(preset.theme, value) ? "chip active" : "chip"}
-            onClick={() => onChange(preset.theme)}
-            disabled={disabled}
-            type="button"
-          >
-            <i className="dab" style={{ background: preset.theme.accent }} />
-            <i className="dab" style={{ background: preset.theme.second }} />
-            {preset.name}
-          </button>
-        ))}
+    <>
+      <span className="set-label">Palette</span>
+      <div className="set-ctl">
+        <div className="chips">
+          {PRESETS.map((preset) => (
+            <button
+              key={preset.name}
+              className={same(preset.theme, value) ? "chip active" : "chip"}
+              onClick={() => onChange(preset.theme)}
+              disabled={disabled}
+              type="button"
+            >
+              <i className="dab" style={{ background: preset.theme.accent }} />
+              <i className="dab" style={{ background: preset.theme.second }} />
+              {preset.name}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="swatches">
+
+      <span className="set-label">Colours</span>
+      <div className="set-ctl swatches">
         {PARTS.map((part) => (
           <label key={part.key} className="swatch" title={part.hint}>
             <input
@@ -102,6 +120,6 @@ export function LessonColours({
           </label>
         ))}
       </div>
-    </div>
+    </>
   );
 }
