@@ -631,12 +631,25 @@ export interface CartoonItem {
   script: string;
   /** The voiceover on its own, inside the cartoons folder. */
   voice?: string;
+  /** What this one is narrated in. */
+  language?: string;
+  /** What ties one film's languages together; the drawn one's own id. */
+  set?: string;
+  /**
+   * The same film in the other languages asked for, on the one that was
+   * drawn. They are one thing the person made, so the page shows them as one
+   * row with a tab each rather than as unrelated videos.
+   */
+  also?: CartoonItem[];
   request?: {
     idea?: string;
     seconds?: number;
     language?: string;
   };
 }
+
+/** How loud the music and effects sit under the narration. */
+export type MusicLevel = "off" | "quiet" | "normal" | "loud";
 
 export interface CartoonScript {
   title: string;
@@ -668,7 +681,15 @@ export const startCartoon = (body: {
   seconds: number;
   script?: string;
   title?: string;
+  /** What the script is written in and the picture drawn to. */
   language: string;
+  /**
+   * Every language a video is wanted in, that one included and first. The
+   * engine draws the first and speaks the rest over its frames.
+   */
+  languages?: string[];
+  /** How loud the music and effects sit under the voice. */
+  music?: MusicLevel;
   voice: { key: string; style?: string; energy?: number; pace?: string; mastering?: string };
 }) => post<{ jobId: string }>("/api/cartoon", body);
 

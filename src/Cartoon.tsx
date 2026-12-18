@@ -14,10 +14,17 @@
  *
  * The animation itself is written by the cartoon-audio-short skill, working
  * in the render kit at shorts-studio/kit/cartoon. That takes a long time —
- * about ten seconds a frame on this machine, so half an hour of rendering for
- * twenty-five seconds of film, on top of the time it spends building the
+ * several seconds a frame on this machine, so an hour or more of rendering
+ * for twenty-five seconds of film, on top of the time it spends building the
  * world. The form says so, because somebody who does not know that will think
  * it has hung.
+ *
+ * Because drawing is what costs, more than one language does not cost more
+ * drawing. The first language is drawn; the rest are spoken again and cut
+ * from the same frames, each line's shot stretched to that line's new length
+ * so the picture still lands on the words. That takes minutes, not another
+ * afternoon, and the trade is that a shot plays a little faster or slower
+ * than it was drawn to. See shorts-studio/server/cartoonLanguages.ts.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -36,15 +43,33 @@ import {
   startCartoon,
   writeCartoonScript,
   type CartoonItem,
+  type MusicLevel,
 } from "./shortsApi";
 
-const LANGUAGES = ["English", "Khmer", "Thai", "Vietnamese"];
+/** The same list the other pages offer, in the same order. Khmer first: it is
+ *  what this studio is for, and it is what a blank choice means. */
+const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"];
 
 /** Words a second, spoken — the same figure the engine sizes a script by. */
 const WORDS_PER_SECOND = 3.7;
 
 /** The lengths worth offering. Under fifteen there is no room for a twist. */
 const LENGTHS = [15, 20, 25, 30, 45, 60];
+
+/**
+ * How loud the music and effects sit under the narration.
+ *
+ * Normal is a standard narration bed and is where this should be left. The
+ * kit shipped at something far louder, read off a reference channel whose
+ * narrator cuts through anything, and on a real film it buried the voice.
+ * Whatever is chosen, the music steps back further while anyone is speaking.
+ */
+const MUSIC: { key: MusicLevel; label: string; note: string }[] = [
+  { key: "off", label: "Off", note: "Effects only — no music at all." },
+  { key: "quiet", label: "Quiet", note: "Barely there. For a film that is all explanation." },
+  { key: "normal", label: "Normal", note: "A bed well under the voice. Where this should be left." },
+  { key: "loud", label: "Loud", note: "Forward. Only for a film with little talking in it." },
+];
 
 const countWords = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
@@ -71,12 +96,33 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
   ];
 }
 
+/**
+ * What the languages list starts as, for somebody who already had one chosen.
+ *
+ * The single "Spoken in" box became a list. Reading the old setting as the
+ * first entry means a choice made before this existed survives, instead of
+ * quietly reverting to Khmer for somebody who had chosen English.
+ */
+function firstLanguages(): string[] {
+  try {
+    const before = localStorage.getItem("cartoon.language");
+    if (before !== null) {
+      const one = JSON.parse(before) as string;
+      if (typeof one === "string" && one.trim()) return [one];
+    }
+  } catch {
+    /* storage off: the default below is fine */
+  }
+  return [LANGUAGES[0]];
+}
+
 export default function Cartoon() {
   const { voice, read, energy, master, pace } = useVoiceSettings();
 
   const [idea, setIdea] = useKept("idea", "");
   const [seconds, setSeconds] = useKept("seconds", 25);
-  const [language, setLanguage] = useKept("language", "English");
+  const [langs, setLangs] = useKept<string[]>("langs", firstLanguages());
+  const [music, setMusic] = useKept<MusicLevel>("music", "normal");
   const [title, setTitle] = useKept("title", "");
   const [script, setScript] = useKept("script", "");
 
@@ -88,6 +134,9 @@ export default function Cartoon() {
   const [error, setError] = useState("");
   const [made, setMade] = useState<CartoonItem | null>(null);
   const [items, setItems] = useState<CartoonItem[]>([]);
+
+  /** Which language of a finished cartoon is in the player. */
+  const [shown, setShown] = useState("");
 
   const [began, setBegan] = useState(0);
   const [now, setNow] = useState(0);
@@ -115,6 +164,24 @@ export default function Cartoon() {
     if (box) box.scrollTop = box.scrollHeight;
   }, [lines]);
 
+  /**
+   * The language the script is written and the film drawn in: the first one
+   * ticked. The rest are spoken over its frames afterwards, so which one is
+   * first decides which one gets a picture cut to it exactly.
+   */
+  const spokenIn = langs[0] ?? LANGUAGES[0];
+
+  /** Tick a language on or off. The last one on stays on. */
+  function toggleLanguage(one: string) {
+    const on = langs.includes(one);
+    if (on && langs.length === 1) return;
+    setLangs(on ? langs.filter((other) => other !== one) : [...langs, one]);
+  }
+
+  /** A finished cartoon and its other languages, and the one being played. */
+  const versions = made ? [made, ...(made.also ?? [])] : [];
+  const playing = versions.find((one) => one.id === shown) ?? made;
+
   const words = countWords(script);
   const willRun = words / WORDS_PER_SECOND;
   /** How far off the asked-for length this script is, as a fraction. */
@@ -137,7 +204,7 @@ export default function Cartoon() {
     setBegan(Date.now());
     setNow(Date.now());
     try {
-      const got = await writeCartoonScript({ idea: idea.trim(), seconds, language });
+      const got = await writeCartoonScript({ idea: idea.trim(), seconds, language: spokenIn });
       setTitle(got.title);
       setScript(got.script);
     } catch (e) {
@@ -153,6 +220,7 @@ export default function Cartoon() {
     setLines([]);
     setProgress(0);
     setMade(null);
+    setShown("");
     setRunning(true);
     setBegan(Date.now());
     setNow(Date.now());
@@ -160,7 +228,11 @@ export default function Cartoon() {
     startCartoon({
       idea: idea.trim(),
       seconds,
-      language,
+      // What the script is written in and the film drawn to, and then every
+      // language wanted — the first of which is that same one.
+      language: spokenIn,
+      languages: langs,
+      music,
       script: script.trim() || undefined,
       title: title.trim() || undefined,
       voice: { key: voice, style: read, energy, pace, mastering: master },
@@ -232,8 +304,12 @@ export default function Cartoon() {
           <Sheet
             label="Length"
             value={`${seconds} seconds`}
-            detail={`about ${Math.round(seconds * WORDS_PER_SECOND)} words`}
-            note="How long the finished film runs. The voice decides it exactly; this is what the script is written to."
+            detail={
+              langs.length > 1
+                ? `${langs.join(", ")} — ${langs.length} videos · music ${music}`
+                : `${spokenIn} · about ${Math.round(seconds * WORDS_PER_SECOND)} words · music ${music}`
+            }
+            note="How long the finished film runs, what it is spoken in, and how loud the music sits under it. The voice decides the length exactly; this is what the script is written to."
           >
             <div className="set-grid">
               <span className="set-label">Length</span>
@@ -242,7 +318,7 @@ export default function Cartoon() {
                   {LENGTHS.map((n) => (
                     <button
                       key={n}
-                      className={seconds === n ? "chip on" : "chip"}
+                      className={seconds === n ? "chip active" : "chip"}
                       onClick={() => setSeconds(n)}
                     >
                       {n}s
@@ -252,19 +328,59 @@ export default function Cartoon() {
               </div>
               <span className="set-label">Spoken in</span>
               <div className="set-ctl">
+                {/*
+                  * Tick as many as you want: one video comes out per
+                  * language. Chips rather than a multi-select list, because
+                  * every option is visible and one tap changes one of them.
+                  */}
                 <div className="chips">
-                  {LANGUAGES.map((l) => (
+                  {LANGUAGES.map((l) => {
+                    const on = langs.includes(l);
+                    return (
+                      <button
+                        key={l}
+                        className={on ? "chip active" : "chip"}
+                        disabled={running}
+                        title={
+                          on && langs.length === 1 ? "A cartoon has to be spoken in something" : undefined
+                        }
+                        onClick={() => toggleLanguage(l)}
+                      >
+                        {l}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <span className="set-label">Music</span>
+              <div className="set-ctl">
+                <div className="chips">
+                  {MUSIC.map((one) => (
                     <button
-                      key={l}
-                      className={language === l ? "chip on" : "chip"}
-                      onClick={() => setLanguage(l)}
+                      key={one.key}
+                      className={music === one.key ? "chip active" : "chip"}
+                      disabled={running}
+                      title={one.note}
+                      onClick={() => setMusic(one.key)}
                     >
-                      {l}
+                      {one.label}
                     </button>
                   ))}
                 </div>
               </div>
             </div>
+            <p className="set-note">
+              {MUSIC.find((one) => one.key === music)?.note} The music steps back further still while
+              anyone is speaking, and comes back in the gaps — so the narration is never competed with.
+            </p>
+            {langs.length > 1 && (
+              <p className="set-note">
+                <strong>{langs.length} videos.</strong> The cartoon is drawn once, in {spokenIn}, and the
+                others are spoken again over the same frames — minutes each, not another hour. Every line
+                keeps its own shot, so nothing drifts; a shot whose line is much longer or shorter in
+                another language plays a little slower or faster than it was drawn.
+              </p>
+            )}
             <p className="set-note">
               Twenty to thirty seconds is where this format works: long enough for a setup and a twist,
               short enough that nobody scrolls away. Sixty is the most the engine will animate in one go.
@@ -333,7 +449,11 @@ export default function Cartoon() {
             onClick={make}
             disabled={running || writing || (!idea.trim() && !script.trim())}
           >
-            {running ? `Working… ${clock}` : "Make the cartoon"}
+            {running
+              ? `Working… ${clock}`
+              : langs.length > 1
+                ? `Make ${langs.length} cartoons`
+                : "Make the cartoon"}
           </button>
           {running && job && (
             <button
@@ -357,9 +477,16 @@ export default function Cartoon() {
           )}
         </div>
         <p className="hint muted">
-          Every frame is drawn on the processor, at roughly ten seconds a frame, so a twenty-five second
-          film is about half an hour of rendering — and that is after it has planned its shots, built the
-          world and checked its own stills. Leave it running; it says what it is doing as it goes.
+          Every frame is drawn on the processor, a few seconds each, so a twenty-five second film is an
+          hour or more of rendering — and that is after it has planned its shots, built the world and
+          checked its own stills. Leave it running; it says what it is doing as it goes.
+          {langs.length > 1 && (
+            <>
+              {" "}
+              The {langs.length - 1} other language{langs.length > 2 ? "s" : ""} come after it and take
+              minutes, because they re-use the frames.
+            </>
+          )}
         </p>
 
         {!script.trim() && idea.trim() && (
@@ -374,24 +501,46 @@ export default function Cartoon() {
 
         {error && <p className="error">{error}</p>}
 
-        {made && !running && (
-          <div className="short-result">
-            <video src={cartoonUrl(made.file)} controls playsInline />
-            <div className="short-side">
-              <strong>{made.title}</strong>
-              <span className="hint muted" style={{ margin: 0 }}>
-                {made.seconds.toFixed(1)}s · {(made.bytes / 1e6).toFixed(1)} MB
-              </span>
-              <button className="btn ghost tiny" onClick={() => show(made.file)}>
-                {isTauri() ? "Show the MP4 in Finder" : "Open the MP4"}
-              </button>
-              {made.voice && (
-                <button className="btn ghost tiny" onClick={() => show(made.voice!)}>
-                  {isTauri() ? "Show the voiceover" : "Open the voiceover"}
+        {playing && !running && (
+          <>
+            {/*
+              * One tab per language of the same film. The first is marked:
+              * it is the one the picture was cut to exactly, and the others
+              * are that picture re-cut, which is worth knowing once.
+              */}
+            {versions.length > 1 && (
+              <div className="lang-tabs">
+                {versions.map((one) => (
+                  <button
+                    key={one.id}
+                    className={one.id === playing.id ? "lang-tab on" : "lang-tab"}
+                    onClick={() => setShown(one.id)}
+                  >
+                    {one.language ?? "?"}
+                    {one.id === made?.id && <i>drawn to this voice</i>}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="short-result">
+              <video key={playing.id} src={cartoonUrl(playing.file)} controls playsInline />
+              <div className="short-side">
+                <strong>{playing.title}</strong>
+                <span className="hint muted" style={{ margin: 0 }}>
+                  {playing.language ? `${playing.language} · ` : ""}
+                  {playing.seconds.toFixed(1)}s · {(playing.bytes / 1e6).toFixed(1)} MB
+                </span>
+                <button className="btn ghost tiny" onClick={() => show(playing.file)}>
+                  {isTauri() ? "Show the MP4 in Finder" : "Open the MP4"}
                 </button>
-              )}
+                {playing.voice && (
+                  <button className="btn ghost tiny" onClick={() => show(playing.voice!)}>
+                    {isTauri() ? "Show the voiceover" : "Open the voiceover"}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          </>
         )}
       </Block>
 
@@ -400,11 +549,24 @@ export default function Cartoon() {
           <div className="takes">
             {items.map((item) => (
               <div key={item.id} className={made?.id === item.id ? "take active" : "take"}>
-                <button className="take-main" onClick={() => setMade(item)}>
+                <button
+                  className="take-main"
+                  onClick={() => {
+                    setMade(item);
+                    setShown("");
+                  }}
+                >
                   <span className="take-text">{item.title}</span>
                   <span className="take-meta">
                     {new Date(item.created).toLocaleString()} · {item.seconds.toFixed(0)}s ·{" "}
                     {(item.bytes / 1e6).toFixed(1)} MB
+                    {/* A film made in several languages is one thing the person
+                        made, so it is one row that says which languages. */}
+                    {item.also?.length
+                      ? ` · ${[item.language, ...item.also.map((o) => o.language)].filter(Boolean).join(", ")}`
+                      : item.language
+                        ? ` · ${item.language}`
+                        : ""}
                   </span>
                 </button>
                 <button
