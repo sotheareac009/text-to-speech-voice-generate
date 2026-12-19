@@ -641,6 +641,8 @@ export interface CartoonItem {
    * row with a tab each rather than as unrelated videos.
    */
   also?: CartoonItem[];
+  /** Where your own copy of this one went, when a folder was given. */
+  saved?: string;
   request?: {
     idea?: string;
     seconds?: number;
@@ -690,8 +692,88 @@ export const startCartoon = (body: {
   languages?: string[];
   /** How loud the music and effects sit under the voice. */
   music?: MusicLevel;
+  /** Burn the spoken words into the picture, pop-and-highlight. On by default. */
+  captions?: boolean;
+  /**
+   * Where they sit: along the bottom, above the phone's own interface, or
+   * across the middle. Chosen before the film is drawn, because the picture
+   * is composed to keep that strip clear.
+   */
+  captionsAt?: "bottom" | "middle";
+  /**
+   * A folder of your own for a copy of each finished video, one folder per
+   * video under its own title — in its own language, for a film made in more
+   * than one. Empty means the library only.
+   */
+  saveTo?: string;
   voice: { key: string; style?: string; energy?: number; pace?: string; mastering?: string };
 }) => post<{ jobId: string }>("/api/cartoon", body);
+
+/**
+ * A cartoon that was cut off part way through and can be carried on.
+ *
+ * Not a film yet. The only useful thing to do with one is resume it, so the
+ * page shows these apart from the library rather than among finished videos.
+ */
+export interface UnfinishedCartoon {
+  id: string;
+  title: string;
+  /**
+   * `animation` is the expensive stage — the world and every frame of it.
+   * `languages` means the film is drawn and saved and only a re-spoken
+   * version is left, which is minutes rather than an hour.
+   */
+  stage: "animation" | "languages";
+  /** The language the picture was cut to. */
+  language: string;
+  /** Every other language asked for, and those already made. */
+  extras: string[];
+  done: string[];
+  script: string;
+  seconds: number;
+  /** How many frames the finished film needs, and how many exist. */
+  frames: number;
+  drawn: number;
+  /** What the work folder weighs, which is what discarding would free. */
+  bytes: number;
+  created: number;
+  updated: number;
+  /** Why it stopped last time. */
+  stopped?: {
+    why: "limit" | "other";
+    at: number;
+    /** When the allowance comes back, if the CLI said so. */
+    resets?: number;
+    said: string;
+  };
+}
+
+export const getUnfinishedCartoons = () =>
+  fetch(`${BASE}/api/cartoons/unfinished`).then((r) => {
+    // An engine from before this existed has no such route, and an empty list
+    // is the honest answer: there is nothing it could offer to carry on.
+    if (!r.ok) return { items: [] as UnfinishedCartoon[] };
+    return r.json() as Promise<{ items: UnfinishedCartoon[] }>;
+  });
+
+/**
+ * Carry one on. Nothing is sent: every choice the film was made from is
+ * already on disk, and a half-drawn film must be finished to the voice it was
+ * drawn to rather than to whatever the form happens to say now.
+ */
+export const resumeCartoon = (id: string) =>
+  post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/resume`, {});
+
+/** Throw an unfinished one away, frames and all. */
+export async function discardCartoon(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/cartoon/${encodeURIComponent(id)}/unfinished`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+}
 
 export async function deleteCartoon(id: string): Promise<void> {
   const res = await fetch(`${BASE}/api/cartoon/${encodeURIComponent(id)}`, { method: "DELETE" });

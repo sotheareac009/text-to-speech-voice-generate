@@ -27,6 +27,7 @@ import {
 import { Publish } from "./Publish";
 import { Social } from "./Social";
 import { SaveFolder } from "./SaveFolder";
+import { keptPlace, type CaptionPlace } from "./captionPlace";
 import { Preview } from "./Preview";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
 import * as voiceStore from "./voiceSettings.ts";
@@ -246,7 +247,9 @@ export default function Shorts() {
   const [transSeconds, setTransSeconds] = useKept("transSeconds", 0.4);
   const [capOn, setCapOn] = useKept("capOn", true);
   const [capStyle, setCapStyle] = useKept<"pop" | "minimal" | "boxed">("capStyle", "pop");
-  const [capPosition, setCapPosition] = useKept<"middle" | "bottom">("capPosition", "middle");
+  // "bottom", and a saved "middle" read as "bottom" for the style that
+  // ignored the setting until now. See captionPlace.ts.
+  const [capPosition, setCapPosition] = useKept<CaptionPlace>("capPosition", keptPlace("shorts"));
   const [capUpper, setCapUpper] = useKept("capUpper", false);
   // Measured off the reference video; see POP in the engine's captions module.
   const [capHighlight, setCapHighlight] = useKept("capHighlight", "#FCE401");

@@ -31,6 +31,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
+import { SaveFolder } from "./SaveFolder";
 import { Sheet } from "./Sheet";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
 import {
@@ -38,12 +39,16 @@ import {
   cartoonPath,
   cartoonUrl,
   deleteCartoon,
+  discardCartoon,
   eventsUrl,
   getCartoons,
+  getUnfinishedCartoons,
+  resumeCartoon,
   startCartoon,
   writeCartoonScript,
   type CartoonItem,
   type MusicLevel,
+  type UnfinishedCartoon,
 } from "./shortsApi";
 
 /** The same list the other pages offer, in the same order. Khmer first: it is
@@ -54,7 +59,31 @@ const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"
 const WORDS_PER_SECOND = 3.7;
 
 /** The lengths worth offering. Under fifteen there is no room for a twist. */
-const LENGTHS = [15, 20, 25, 30, 45, 60];
+const LENGTHS = [15, 20, 25, 30, 45, 60, 75, 90];
+
+/*
+ * How long this will actually take, measured rather than guessed.
+ *
+ * Across six finished films on this machine the frames came out at between
+ * 36 and 54 a minute, and everything that is not a frame — the plan, the
+ * world, the still checks, the sound, the encode — came to roughly half an
+ * hour whatever the length. Those two numbers are what make a ninety-second
+ * film a different proposition from a twenty-second one, and the page said
+ * "an hour or more" to both until the longer lengths existed.
+ */
+const FRAMES_A_MINUTE = 45;
+const OVERHEAD_MINUTES = 25;
+/** Films land a little longer than they were asked for: 1.08x to 1.13x so far. */
+const OVERSHOOT = 1.1;
+
+function howLong(seconds: number): string {
+  const minutes = Math.round(((seconds * OVERSHOOT * 30) / FRAMES_A_MINUTE + OVERHEAD_MINUTES) / 5) * 5;
+  if (minutes < 60) return `about ${minutes} minutes`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const name = hours === 1 ? "an hour" : `${hours} hours`;
+  return rest ? `about ${name} and ${rest} minutes` : `about ${name}`;
+}
 
 /**
  * How loud the music and effects sit under the narration.
@@ -69,6 +98,28 @@ const MUSIC: { key: MusicLevel; label: string; note: string }[] = [
   { key: "quiet", label: "Quiet", note: "Barely there. For a film that is all explanation." },
   { key: "normal", label: "Normal", note: "A bed well under the voice. Where this should be left." },
   { key: "loud", label: "Loud", note: "Forward. Only for a film with little talking in it." },
+];
+
+/**
+ * Where the spoken words sit, or that there are none.
+ *
+ * One row of three rather than a switch and a position: a cartoon is drawn
+ * around its captions — the world is composed to leave that strip clear
+ * before a frame is rendered — so this is one decision made once, not a
+ * toggle and a tweak. It is also why it cannot be changed on a finished film.
+ */
+const CAPTION_PLACES: { key: "off" | "bottom" | "middle"; label: string; note: string }[] = [
+  { key: "off", label: "Off", note: "No words on the picture." },
+  {
+    key: "bottom",
+    label: "Bottom",
+    note: "Along the bottom, just above TikTok's own caption and buttons.",
+  },
+  {
+    key: "middle",
+    label: "Middle",
+    note: "Across the centre of the picture. The film is composed around them, with faces kept out of that strip.",
+  },
 ];
 
 const countWords = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
@@ -116,6 +167,51 @@ function firstLanguages(): string[] {
   return [LANGUAGES[0]];
 }
 
+/** A time, with the day on it only when it is not today. */
+function when(ms: number): string {
+  const at = new Date(ms);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return at.toDateString() === new Date().toDateString()
+    ? time
+    : `${at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} at ${time}`;
+}
+
+/** A size a person can judge. A part-drawn film is gigabytes of frames. */
+const inGb = (bytes: number) => {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  // Rounding a small folder to "0 MB" reads as a bug rather than as a number.
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+};
+
+/** The languages of an unfinished film that are still to make. */
+const stillToMake = (item: UnfinishedCartoon) =>
+  item.extras.filter((name) => !item.done.includes(name));
+
+/**
+ * What survived, in one line.
+ *
+ * The point of the line is to answer the only question worth asking about an
+ * unfinished film: is carrying it on worth it, or is it cheaper to start
+ * again? So it says what is already drawn rather than what went wrong.
+ */
+function survived(item: UnfinishedCartoon): string {
+  const bits: string[] = [];
+  if (item.stage === "animation") {
+    bits.push(
+      item.drawn
+        ? `${item.drawn.toLocaleString()} of ${item.frames.toLocaleString()} frames drawn`
+        : "spoken and timed — the drawing had not reached a frame",
+    );
+  } else {
+    const left = stillToMake(item);
+    bits.push(left.length ? `drawn and saved · ${left.join(", ")} left to speak` : "drawn and saved");
+  }
+  bits.push(`${inGb(item.bytes)} kept`);
+  bits.push(`stopped ${when(item.updated)}`);
+  return bits.join(" · ");
+}
+
 export default function Cartoon() {
   const { voice, read, energy, master, pace } = useVoiceSettings();
 
@@ -123,6 +219,9 @@ export default function Cartoon() {
   const [seconds, setSeconds] = useKept("seconds", 25);
   const [langs, setLangs] = useKept<string[]>("langs", firstLanguages());
   const [music, setMusic] = useKept<MusicLevel>("music", "normal");
+  const [captions, setCaptions] = useKept("captions", true);
+  const [captionsAt, setCaptionsAt] = useKept<"bottom" | "middle">("captionsAt", "bottom");
+  const [saveTo, setSaveTo] = useKept("saveTo", "");
   const [title, setTitle] = useKept("title", "");
   const [script, setScript] = useKept("script", "");
 
@@ -134,6 +233,8 @@ export default function Cartoon() {
   const [error, setError] = useState("");
   const [made, setMade] = useState<CartoonItem | null>(null);
   const [items, setItems] = useState<CartoonItem[]>([]);
+  /** Films that were cut off part way and can be carried on. */
+  const [open, setOpen] = useState<UnfinishedCartoon[]>([]);
 
   /** Which language of a finished cartoon is in the player. */
   const [shown, setShown] = useState("");
@@ -146,6 +247,11 @@ export default function Cartoon() {
     getCartoons()
       .then((got) => setItems(got.items))
       .catch((e: Error) => setError(e.message));
+    // Asked for every time the library is: a run that just ended badly has
+    // left one of these behind, and it is the first thing worth seeing.
+    getUnfinishedCartoons()
+      .then((got) => setOpen(got.items))
+      .catch(() => setOpen([]));
   }, []);
   useEffect(refresh, [refresh]);
 
@@ -170,6 +276,9 @@ export default function Cartoon() {
    * first decides which one gets a picture cut to it exactly.
    */
   const spokenIn = langs[0] ?? LANGUAGES[0];
+  /** Off, or the place the words go: one choice across three chips. */
+  const chosenPlace = captions ? captionsAt : "off";
+  const captionPlace = captions ? `captions ${captionsAt}` : "no captions";
 
   /** Tick a language on or off. The last one on stays on. */
   function toggleLanguage(one: string) {
@@ -214,6 +323,76 @@ export default function Cartoon() {
     }
   }
 
+  /**
+   * Follow a job to the end, however it was started.
+   *
+   * One copy, because a resumed film is the same job watched the same way —
+   * and because the thing both have to do when it goes wrong is reload the
+   * unfinished list, so the way back appears under the error rather than
+   * after the next reload.
+   */
+  function watch(jobId: string) {
+    setJob(jobId);
+    const source = new EventSource(eventsUrl(jobId));
+    source.addEventListener("log", (e) => {
+      const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+      setLines((prev) => [...prev.slice(-400), data.line]);
+      setProgress(data.progress);
+    });
+    source.addEventListener("done", (e) => {
+      const item = JSON.parse((e as MessageEvent).data) as CartoonItem;
+      setMade(item);
+      if (item.script) setScript(item.script);
+      if (item.title) setTitle(item.title);
+      setRunning(false);
+      setJob("");
+      source.close();
+      refresh();
+    });
+    source.addEventListener("error", (e) => {
+      const detail = (e as MessageEvent).data;
+      let said = "The engine stopped answering.";
+      try {
+        said = detail ? String((JSON.parse(detail) as { error?: string }).error ?? detail) : said;
+      } catch {
+        said = String(detail || said);
+      }
+      setError(said);
+      setRunning(false);
+      setJob("");
+      source.close();
+      refresh();
+    });
+  }
+
+  /** Begin again where it stopped. Nothing from the form is sent; see the API. */
+  function carryOn(item: UnfinishedCartoon) {
+    setError("");
+    setLines([]);
+    setProgress(0);
+    setMade(null);
+    setShown("");
+    setRunning(true);
+    setBegan(Date.now());
+    setNow(Date.now());
+    resumeCartoon(item.id)
+      .then(({ jobId }) => watch(jobId))
+      .catch((e: Error) => {
+        setError(e.message);
+        setRunning(false);
+      });
+  }
+
+  /** Throw an unfinished one away, the drawing with it. */
+  async function throwAway(item: UnfinishedCartoon) {
+    try {
+      await discardCartoon(item.id);
+      refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   function make() {
     if (!idea.trim() && !script.trim()) return;
     setError("");
@@ -233,43 +412,16 @@ export default function Cartoon() {
       language: spokenIn,
       languages: langs,
       music,
+      captions,
+      captionsAt,
+      // A copy of each language in a folder of its own, named by that
+      // language's own title. Checked by the engine before it starts.
+      saveTo: saveTo.trim() || undefined,
       script: script.trim() || undefined,
       title: title.trim() || undefined,
       voice: { key: voice, style: read, energy, pace, mastering: master },
     })
-      .then(({ jobId }) => {
-        setJob(jobId);
-        const source = new EventSource(eventsUrl(jobId));
-        source.addEventListener("log", (e) => {
-          const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
-          setLines((prev) => [...prev.slice(-400), data.line]);
-          setProgress(data.progress);
-        });
-        source.addEventListener("done", (e) => {
-          const item = JSON.parse((e as MessageEvent).data) as CartoonItem;
-          setMade(item);
-          if (item.script) setScript(item.script);
-          if (item.title) setTitle(item.title);
-          setRunning(false);
-          setJob("");
-          source.close();
-          refresh();
-        });
-        source.addEventListener("error", (e) => {
-          const detail = (e as MessageEvent).data;
-          let said = "The engine stopped answering.";
-          try {
-            said = detail ? String((JSON.parse(detail) as { error?: string }).error ?? detail) : said;
-          } catch {
-            said = String(detail || said);
-          }
-          setError(said);
-          setRunning(false);
-          setJob("");
-          source.close();
-          refresh();
-        });
-      })
+      .then(({ jobId }) => watch(jobId))
       .catch((e: Error) => {
         setError(e.message);
         setRunning(false);
@@ -288,6 +440,64 @@ export default function Cartoon() {
 
   return (
     <>
+      {/*
+        * Films that were cut off, before anything else on the page.
+        *
+        * First because of what stops one: the usage limit, forty minutes into
+        * an hour of drawing. Somebody who comes back when the limit is back
+        * should not have to find this — and a page that opened on an empty
+        * idea box, with the half-drawn film filed below the library, is a
+        * page that quietly invites them to pay for that hour twice.
+        */}
+      {open.length > 0 && (
+        <Block
+          title={open.length === 1 ? "One cartoon is unfinished" : `${open.length} cartoons are unfinished`}
+          note="Cut off part way through. The script, the voice, the timings and every frame already drawn are still here — carrying one on pays only for what is left."
+        >
+          <div className="takes">
+            {open.map((item) => (
+              <div key={item.id} className="take">
+                <div className="take-main" style={{ cursor: "default" }}>
+                  <span className="take-text">{item.title}</span>
+                  <span className="take-meta">{survived(item)}</span>
+                </div>
+                <button
+                  className="btn primary tiny"
+                  onClick={() => carryOn(item)}
+                  disabled={running || writing}
+                  title={
+                    item.stage === "animation"
+                      ? "Carry on drawing from the frames that are already there"
+                      : "Speak the languages that are still missing"
+                  }
+                >
+                  Resume
+                </button>
+                <button
+                  className="btn ghost tiny"
+                  onClick={() => throwAway(item)}
+                  disabled={running || writing}
+                  title={`Throw away the drawing as well — ${inGb(item.bytes)}`}
+                >
+                  Discard
+                </button>
+              </div>
+            ))}
+          </div>
+          {open.some((item) => item.stopped?.why === "limit") && (
+            <p className="hint muted">
+              {(() => {
+                const hit = open.find((item) => item.stopped?.why === "limit");
+                const back = hit?.stopped?.resets;
+                return back && back > Date.now()
+                  ? `The usage limit stopped it. It comes back ${when(back)} — resuming before then will only stop again, and nothing is lost either way.`
+                  : "The usage limit stopped it, not anything wrong with the film. Resuming carries on inside the same conversation, so it still knows the world it was building.";
+              })()}
+            </p>
+          )}
+        </Block>
+      )}
+
       <Block
         title="1. What is the cartoon about?"
         note="One story with a surprise in it. A thing that happened, a thing that went wrong, a thing nobody believed."
@@ -306,8 +516,8 @@ export default function Cartoon() {
             value={`${seconds} seconds`}
             detail={
               langs.length > 1
-                ? `${langs.join(", ")} — ${langs.length} videos · music ${music}`
-                : `${spokenIn} · about ${Math.round(seconds * WORDS_PER_SECOND)} words · music ${music}`
+                ? `${langs.join(", ")} — ${langs.length} videos · music ${music} · ${captionPlace}`
+                : `${spokenIn} · about ${Math.round(seconds * WORDS_PER_SECOND)} words · music ${music} · ${captionPlace}`
             }
             note="How long the finished film runs, what it is spoken in, and how loud the music sits under it. The voice decides the length exactly; this is what the script is written to."
           >
@@ -352,6 +562,25 @@ export default function Cartoon() {
                   })}
                 </div>
               </div>
+              <span className="set-label">Captions</span>
+              <div className="set-ctl">
+                <div className="chips">
+                  {CAPTION_PLACES.map((one) => (
+                    <button
+                      key={one.key}
+                      className={chosenPlace === one.key ? "chip active" : "chip"}
+                      disabled={running}
+                      title={one.note}
+                      onClick={() => {
+                        setCaptions(one.key !== "off");
+                        if (one.key !== "off") setCaptionsAt(one.key);
+                      }}
+                    >
+                      {one.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <span className="set-label">Music</span>
               <div className="set-ctl">
                 <div className="chips">
@@ -370,6 +599,14 @@ export default function Cartoon() {
               </div>
             </div>
             <p className="set-note">
+              <strong>Captions</strong> are the pop-and-highlight style: two to four words at a time, the
+              one being spoken lit up yellow.{" "}
+              {CAPTION_PLACES.find((one) => one.key === chosenPlace)?.note} The cartoon is drawn with
+              that strip kept clear, so the words never cover a face or a sign, and each language gets
+              its own, timed to the voice that speaks it. It is decided here because the world is
+              composed around it — it cannot be moved on a film that is already drawn.
+            </p>
+            <p className="set-note">
               {MUSIC.find((one) => one.key === music)?.note} The music steps back further still while
               anyone is speaking, and comes back in the gaps — so the narration is never competed with.
             </p>
@@ -383,7 +620,10 @@ export default function Cartoon() {
             )}
             <p className="set-note">
               Twenty to thirty seconds is where this format works: long enough for a setup and a twist,
-              short enough that nobody scrolls away. Sixty is the most the engine will animate in one go.
+              short enough that nobody scrolls away. Past sixty the story needs more beats rather than
+              slower ones, and the script is written that way — but every second is drawn, so{" "}
+              {seconds}s is {howLong(seconds)} of rendering. Ninety is the most it will animate in one
+              go.
             </p>
           </Sheet>
           <VoiceRow />
@@ -477,9 +717,11 @@ export default function Cartoon() {
           )}
         </div>
         <p className="hint muted">
-          Every frame is drawn on the processor, a few seconds each, so a twenty-five second film is an
-          hour or more of rendering — and that is after it has planned its shots, built the world and
-          checked its own stills. Leave it running; it says what it is doing as it goes.
+          Every frame is drawn on the processor, a little over a second each, so {seconds}s is around{" "}
+          {Math.round((seconds * OVERSHOOT * 30) / 10) * 10} frames and {howLong(seconds)} — most of it
+          rendering, the rest planning the shots, building the world and checking its own stills. Leave
+          it running; it says what it is doing as it goes, and if it is cut off part way you can carry it
+          on from where it stopped.
           {langs.length > 1 && (
             <>
               {" "}
@@ -488,6 +730,14 @@ export default function Cartoon() {
             </>
           )}
         </p>
+
+        {/* A rule rather than a heading: SaveFolder names itself. Each
+            language is a video of its own in here, under its own title — the
+            Khmer one under the Khmer title, the English one under the English
+            one — because the library's own names are made for the machine. */}
+        <div className="set-divide">
+          <SaveFolder value={saveTo} onChange={setSaveTo} disabled={running} />
+        </div>
 
         {!script.trim() && idea.trim() && (
           <p className="hint muted">No script yet — it will write one first.</p>
@@ -530,6 +780,11 @@ export default function Cartoon() {
                   {playing.language ? `${playing.language} · ` : ""}
                   {playing.seconds.toFixed(1)}s · {(playing.bytes / 1e6).toFixed(1)} MB
                 </span>
+                {playing.saved && (
+                  <span className="hint muted" style={{ margin: 0 }} title={playing.saved}>
+                    Your copy: {playing.saved.split("/").slice(-2).join("/")}
+                  </span>
+                )}
                 <button className="btn ghost tiny" onClick={() => show(playing.file)}>
                   {isTauri() ? "Show the MP4 in Finder" : "Open the MP4"}
                 </button>

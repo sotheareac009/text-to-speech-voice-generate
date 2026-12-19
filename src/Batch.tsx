@@ -36,6 +36,7 @@ import {
   TRANSITION_SPEEDS,
 } from "./renderLook.ts";
 import { SaveFolder } from "./SaveFolder";
+import { keptPlace, type CaptionPlace } from "./captionPlace";
 import {
   cancelJob,
   pickLanguages,
@@ -253,7 +254,9 @@ export default function Batch() {
   const [transSeconds, setTransSeconds] = useKept("transSeconds", 0.4);
   const [capOn, setCapOn] = useKept("capOn", true);
   const [capStyle, setCapStyle] = useKept<"pop" | "minimal" | "boxed">("capStyle", "pop");
-  const [capPosition, setCapPosition] = useKept<"middle" | "bottom">("capPosition", "middle");
+  // "bottom", and a saved "middle" read as "bottom" for the style that
+  // ignored the setting until now. See captionPlace.ts.
+  const [capPosition, setCapPosition] = useKept<CaptionPlace>("capPosition", keptPlace("batch"));
   const [capUpper, setCapUpper] = useKept("capUpper", false);
   const [capHighlight, setCapHighlight] = useKept("capHighlight", "#FCE401");
   const [capText, setCapText] = useKept("capText", "#FFFFFF");
