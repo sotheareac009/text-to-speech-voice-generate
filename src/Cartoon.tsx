@@ -55,6 +55,16 @@ import {
  *  what this studio is for, and it is what a blank choice means. */
 const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"];
 
+/**
+ * The channel's standing character, when the box is left empty.
+ *
+ * Only his name is set here. What he looks like belongs to the engine and
+ * does not change with it — the krama, the build, the earth-tone shirt and
+ * the still, amused face are the same man whatever he is called, because a
+ * channel is recognised by a silhouette rather than by a caption.
+ */
+const DEFAULT_CHARACTER = "Pu Mao (ពូម៉ៅ)";
+
 /** Words a second, spoken — the same figure the engine sizes a script by. */
 const WORDS_PER_SECOND = 3.7;
 
@@ -216,6 +226,7 @@ export default function Cartoon() {
   const { voice, read, energy, master, pace } = useVoiceSettings();
 
   const [idea, setIdea] = useKept("idea", "");
+  const [character, setCharacter] = useKept("character", "");
   const [seconds, setSeconds] = useKept("seconds", 25);
   const [langs, setLangs] = useKept<string[]>("langs", firstLanguages());
   const [music, setMusic] = useKept<MusicLevel>("music", "normal");
@@ -313,7 +324,12 @@ export default function Cartoon() {
     setBegan(Date.now());
     setNow(Date.now());
     try {
-      const got = await writeCartoonScript({ idea: idea.trim(), seconds, language: spokenIn });
+      const got = await writeCartoonScript({
+        idea: idea.trim(),
+        seconds,
+        language: spokenIn,
+        character: character.trim() || undefined,
+      });
       setTitle(got.title);
       setScript(got.script);
     } catch (e) {
@@ -411,6 +427,7 @@ export default function Cartoon() {
       // language wanted — the first of which is that same one.
       language: spokenIn,
       languages: langs,
+      character: character.trim() || undefined,
       music,
       captions,
       captionsAt,
@@ -510,6 +527,28 @@ export default function Cartoon() {
           value={idea}
           onChange={(e) => setIdea(e.target.value)}
         />
+        {/*
+          * Who it happens to, not what happens.
+          *
+          * Here rather than in a settings sheet because it has to be decided
+          * before the script is written: the script names him in its first
+          * sentence and the escalation is built around people doubting him.
+          */}
+        <label className="field">
+          <span>Main character</span>
+          <input
+            type="text"
+            value={character}
+            onChange={(e) => setCharacter(e.target.value)}
+            placeholder={DEFAULT_CHARACTER}
+          />
+        </label>
+        <p className="hint muted">
+          The same man in every film: fifties or sixties, a red-and-white checkered krama tied round his
+          head, an earth-tone shirt, calm while everyone else doubts him. Only his name is set here — put
+          both spellings as <code>{DEFAULT_CHARACTER}</code> and each language uses its own. Empty means{" "}
+          {DEFAULT_CHARACTER}.
+        </p>
         <div className="vd-row">
           <Sheet
             label="Length"

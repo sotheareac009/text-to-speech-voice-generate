@@ -675,8 +675,13 @@ export const getCartoons = () =>
   });
 
 /** The script on its own, to read and edit before anything is spoken. */
-export const writeCartoonScript = (body: { idea: string; seconds: number; language: string }) =>
-  waitFor<CartoonScript>("/api/cartoon/script", body);
+export const writeCartoonScript = (body: {
+  idea: string;
+  seconds: number;
+  language: string;
+  /** The channel's standing character. Empty means the engine's default. */
+  character?: string;
+}) => waitFor<CartoonScript>("/api/cartoon/script", body);
 
 export const startCartoon = (body: {
   idea: string;
@@ -690,6 +695,13 @@ export const startCartoon = (body: {
    * engine draws the first and speaks the rest over its frames.
    */
   languages?: string[];
+  /**
+   * Who the film is about: the channel's standing character, by name.
+   *
+   * A name only — the look is the channel's and does not change with it.
+   * Empty means the engine's own default character.
+   */
+  character?: string;
   /** How loud the music and effects sit under the voice. */
   music?: MusicLevel;
   /** Burn the spoken words into the picture, pop-and-highlight. On by default. */
