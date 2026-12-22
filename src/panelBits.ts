@@ -7,7 +7,7 @@
  * into looking like different apps.
  */
 
-import { videoUrl } from "./shortsApi";
+import { cartoonUrl, videoUrl } from "./shortsApi";
 
 /**
  * Grow a description box to its text.
@@ -35,4 +35,5 @@ export const clock = (seconds: number) =>
  * until played into a real thumbnail. Just past the start, so it lands after
  * any fade-in rather than on it.
  */
-export const stillOf = (file: string) => `${videoUrl(file)}#t=0.6`;
+export const stillOf = (file: string, from?: "cartoons") =>
+  `${from === "cartoons" ? cartoonUrl(file) : videoUrl(file)}#t=0.6`;

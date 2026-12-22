@@ -33,9 +33,11 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
 import { CastDialog } from "./CastDialog";
 import { CastFull, FullIcon } from "./CastFull";
+import { Publish } from "./Publish";
 import { SaveFolder } from "./SaveFolder";
 import { Sheet } from "./Sheet";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
+import { cartoonForYoutube, sameList } from "./youtube";
 import {
   cartoonPath,
   cartoonUrl,
@@ -613,6 +615,13 @@ export default function Cartoon() {
   const versions = made ? [made, ...(made.also ?? [])] : [];
   const playing = versions.find((one) => one.id === shown) ?? made;
 
+  /** The list the open cartoon was made in, and whether to publish all of it. */
+  const [wholeList, setWholeList] = useState(false);
+  const list = made ? sameList(items.find((one) => one.id === made.id) ?? made, items) : [];
+  const toPublish = (wholeList && list.length > 1 ? list : made ? [made] : [])
+    .flatMap((one) => [one, ...(one.also ?? [])])
+    .map((one) => cartoonForYoutube(one, DEFAULT_CHARACTER));
+
   /**
    * What the most recent film actually cost, for sizing the next one.
    *
@@ -836,6 +845,7 @@ export default function Cartoon() {
       const list = "films" in data ? (data.films ?? []) : null;
       const item = list ? list[0] : (data as CartoonItem);
       if (item) setMade(item);
+      setWholeList((list?.length ?? 0) > 1);
       // Not for a list: these are the form's own boxes, and a list has no
       // script step to fill them from.
       if (item && !list) {
@@ -1923,6 +1933,20 @@ export default function Cartoon() {
         )}
       </Block>
 
+      {/* Under the film it is about, as on the Shorts page; the choice is for
+          one made in a list, which is published as a run like a batch. */}
+      {!running && list.length > 1 && (
+        <div className="segmented small publish-which" role="group" aria-label="What to publish">
+          <button className={wholeList ? "seg" : "seg active"} onClick={() => setWholeList(false)}>
+            Publish this cartoon
+          </button>
+          <button className={wholeList ? "seg active" : "seg"} onClick={() => setWholeList(true)}>
+            All {list.length} from this list
+          </button>
+        </div>
+      )}
+      <Publish videos={running ? [] : toPublish} />
+
       {items.length > 0 && (
         <Block title="Cartoons" note="Everything made here, newest first.">
           <div className="takes">
@@ -1933,6 +1957,7 @@ export default function Cartoon() {
                   onClick={() => {
                     setMade(item);
                     setShown("");
+                    setWholeList(false);
                   }}
                 >
                   <span className="take-text">{item.title}</span>

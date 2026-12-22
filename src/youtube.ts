@@ -8,7 +8,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import type { ShortVideo } from "./shortsApi";
+import type { CartoonItem, ShortVideo } from "./shortsApi";
 
 /** A connected account, as the account card shows it. Never carries a token. */
 export interface YoutubeAccount {
@@ -118,6 +118,19 @@ export interface Draft {
   description: string;
 }
 
+/**
+ * What the panel needs to know of a video, whichever page made it.
+ *
+ * A short brings the caption and hashtags its script writer saved with it; a
+ * cartoon has neither, so it brings a draft of its own.
+ */
+export type Publishable = Pick<ShortVideo, "file" | "title" | "seconds" | "bytes" | "language"> & {
+  request?: ShortVideo["request"];
+  draft?: Draft;
+  /** Which of the engine's folders the file is in. A short's, unless said. */
+  from?: "cartoons";
+};
+
 /** YouTube's own limits, so the fields can count down to them honestly. */
 export const TITLE_MAX = 100;
 export const DESCRIPTION_MAX = 5000;
@@ -138,6 +151,8 @@ const MOST_TAGS = 15;
 function hashtag(raw: string): string {
   const body = raw
     .replace(/^#+/, "")
+    // Khmer is written with invisible breaks between words; a tag has none.
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
     // Keep letters and digits in any script, so Khmer tags survive. Everything
     // that would end the tag early goes.
     .replace(/[\s#.,/\\'"!?;:()[\]{}<>|@&%$^*+=~`]+/gu, "");
@@ -161,7 +176,8 @@ function hashtag(raw: string): string {
  * qualify on their own — which leaves the tag as a hint to people rather than
  * to YouTube, and the script's own tags are the ones worth showing first.
  */
-export function draftFor(video: ShortVideo): Draft {
+export function draftFor(video: Publishable): Draft {
+  if (video.draft) return video.draft;
   const script = video.request?.script;
   const title = (script?.title || video.title || "").trim();
 
@@ -180,4 +196,62 @@ export function draftFor(video: ShortVideo): Draft {
     title: title.slice(0, TITLE_MAX),
     description: description.slice(0, DESCRIPTION_MAX),
   };
+}
+
+/** The name in the spelling a language uses: "Pu Mao (ពូម៉ៅ)" is two. */
+function nameIn(name: string, language?: string): string {
+  const both = /^(.*?)\s*\((.+)\)\s*$/.exec(name.trim());
+  if (!both) return name.trim();
+  const khmer = /[\u1780-\u17ff]/;
+  const [, one, two] = both;
+  return language === "Khmer" ? (khmer.test(two) ? two : one) : khmer.test(two) ? one : two;
+}
+
+/**
+ * What to publish a cartoon as.
+ *
+ * Its script is a story and nothing else, with no caption or hashtags beside
+ * it, so the description is the story's own opening: it is written to make
+ * somebody watch, and it is already in the language of the film. Two sentences
+ * at most, because further in is where the ending is.
+ */
+export function cartoonForYoutube(item: CartoonItem, usual: string): Publishable {
+  const lines = (item.script ?? "").match(/[^។៕.!?]+[។៕.!?]+["”’»]?/g) ?? [];
+  const opening = lines.slice(0, 2).map((line) => line.trim()).join(" ");
+  const tags = [
+    nameIn(item.request?.character?.trim() || usual, item.language),
+    item.language ?? "",
+    "Cartoon",
+    "Animation",
+    "Shorts",
+  ]
+    .map(hashtag)
+    .filter((tag, at, all) => tag && all.indexOf(tag) === at);
+  return {
+    file: item.file,
+    title: item.title,
+    seconds: item.seconds,
+    bytes: item.bytes,
+    language: item.language,
+    from: "cartoons",
+    draft: {
+      title: item.title.trim().slice(0, TITLE_MAX),
+      description: [opening, tags.join(" ")].filter(Boolean).join("\n\n").slice(0, DESCRIPTION_MAX),
+    },
+  };
+}
+
+/**
+ * Every cartoon from the same list of ideas, in the order they were asked for.
+ *
+ * A list numbers its films after its own id, "a012…-1", "a012…-2". The other
+ * languages of a film are numbered too, but they are inside it, in `also`.
+ */
+export function sameList(item: CartoonItem, all: CartoonItem[]): CartoonItem[] {
+  const list = /^([0-9a-f]{16})-\d+$/.exec(item.id)?.[1];
+  if (!list) return [item];
+  const nth = (one: CartoonItem) => Number(one.id.slice(list.length + 1));
+  return all
+    .filter((one) => one.id.startsWith(`${list}-`) && Number.isInteger(nth(one)))
+    .sort((a, b) => nth(a) - nth(b));
 }

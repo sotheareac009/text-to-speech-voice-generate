@@ -3012,3 +3012,6 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 @media (prefers-reduced-motion: reduce) {
   .btn, .nav, .chip, .switch input::after { transition: none; }
 }
+
+/* Which films the publishing panel under it is about. */
+.publish-which { justify-self: start; align-self: flex-start; width: fit-content; }

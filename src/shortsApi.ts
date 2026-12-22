@@ -691,6 +691,8 @@ export interface CartoonItem {
     idea?: string;
     seconds?: number;
     language?: string;
+    /** Who it is about. Absent is the channel's usual one. */
+    character?: string;
   };
 }
 

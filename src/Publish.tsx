@@ -2,7 +2,8 @@
  * Publish finished shorts to YouTube, after a look at what they will say.
  *
  * One panel serves both pages. The Shorts page hands it the one video it has
- * just rendered; the Batch page hands it the whole run. The difference is only
+ * just rendered; the Batch page hands it the whole run; the Cartoon page hands
+ * it either, from another folder. The difference is only
  * how many rows appear, so there is one set of behaviour to get right rather
  * than two.
  *
@@ -24,7 +25,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
 import WhenPick from "./When";
 import { GAPS, gapHours, tomorrowMorning, whenReads } from "./clock";
-import { filePath, type ShortVideo } from "./shortsApi";
+import { cartoonPath, filePath } from "./shortsApi";
 import { clock, grow, stillOf } from "./panelBits";
 import {
   DESCRIPTION_MAX,
@@ -36,6 +37,7 @@ import {
   youtubeUpload,
   type Climb,
   type Privacy,
+  type Publishable,
   type YoutubeAccount,
   type YoutubeDesk,
 } from "./youtube";
@@ -66,7 +68,7 @@ const PRIVACIES: { key: Privacy; label: string; blurb: string }[] = [
   { key: "private", label: "Private", blurb: "Only you, until you change it." },
 ];
 
-export function Publish({ videos }: { videos: ShortVideo[] }) {
+export function Publish({ videos }: { videos: Publishable[] }) {
   const native = isTauri();
   const [desk, setDesk] = useState<YoutubeDesk | null>(null);
   const [account, setAccount] = useState("");
@@ -134,17 +136,14 @@ export function Publish({ videos }: { videos: ShortVideo[] }) {
   useEffect(() => {
     setRows((was) => {
       const files = videos.map((video) => video.file);
-      const unchanged =
-        files.length === Object.keys(was).length && files.every((file) => was[file]);
-      if (unchanged) return was;
+      if (files.every((file) => was[file])) return was;
 
-      const next: Record<string, Row> = {};
+      // Rows for videos no longer handed over are kept: on the Cartoon page
+      // that is somebody looking at another film for a moment, and coming back
+      // to one marked unsent would be asking for it to go up twice.
+      const next: Record<string, Row> = { ...was };
       for (const video of videos) {
-        const had = was[video.file];
-        if (had) {
-          next[video.file] = had;
-          continue;
-        }
+        if (was[video.file]) continue;
         const draft = draftFor(video);
         next[video.file] = {
           picked: true,
@@ -244,7 +243,8 @@ export function Publish({ videos }: { videos: ShortVideo[] }) {
         edit(video.file, { state: "going", sent: 0, total: video.bytes, why: undefined });
         try {
           // The engine knows where it put the file; a webview cannot.
-          const path = await filePath(video.file);
+          const path =
+            video.from === "cartoons" ? (await cartoonPath(video.file)).path : await filePath(video.file);
           const posted = await youtubeUpload({
             accountId: account,
             filePath: path,
@@ -687,7 +687,7 @@ function Item({
   privacy,
   onEdit,
 }: {
-  video: ShortVideo;
+  video: Publishable;
   row: Row;
   many: boolean;
   busy: boolean;
@@ -701,7 +701,7 @@ function Item({
   return (
     <div className={done ? "yt-item done" : "yt-item"}>
       <div className="yt-thumb">
-        <video src={stillOf(video.file)} muted playsInline preload="metadata" />
+        <video src={stillOf(video.file, video.from)} muted playsInline preload="metadata" />
         <span className="yt-dur">{clock(video.seconds)}</span>
       </div>
 
