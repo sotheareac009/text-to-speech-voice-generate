@@ -88,7 +88,7 @@ export function Sheet({ label, value, detail, note, off, children }: SheetProps)
             <div className="sheet-body">{children}</div>
 
             <div className="vd-foot">
-              <button type="button" className="btn" onClick={() => setOpen(false)}>
+              <button type="button" className="btn ghost" onClick={() => setOpen(false)}>
                 Done
               </button>
             </div>

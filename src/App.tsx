@@ -411,42 +411,42 @@ const PAGES: {
     key: "voices",
     label: "Voices",
     title: "Voices",
-    blurb: "The voice that reads your script — a built-in one, or cloned from a sample.",
+    blurb: "The voice that reads your script: a built-in one, or one you cloned.",
   },
   {
     key: "shorts",
     label: "Shorts",
     title: "Faceless shorts",
     blurb:
-      "An idea becomes a vertical video — Claude writes it, your voices read it, and it is rendered here.",
+      "An idea becomes a vertical video, written, voiced and rendered for you.",
   },
   {
     key: "batch",
     label: "Batch",
     title: "A batch of shorts",
     blurb:
-      "A list of ideas, a video each — written, drawn, spoken and rendered one after another with nothing to approve on the way.",
+      "A list of ideas, a video each, made one after another on their own.",
   },
   {
     key: "cartoon",
     label: "Cartoon",
     title: "Cartoon shorts",
     blurb:
-      "An idea becomes an animated story — your voice reads it, and a drawn world is built and timed to every line of it.",
+      "An idea becomes an animated story, drawn and timed to your voice.",
   },
   {
     key: "explainer",
     label: "Explainer",
     title: "Explainers",
     blurb:
-      "An idea becomes a product demo — Claude writes the animation itself, camera and all, and renders it with motion blur.",
+      "An idea becomes an animated lesson or product demo, narrated for you.",
   },
   {
     key: "images",
     label: "Pictures",
     title: "Pictures",
     blurb:
-      "Describe a picture and it is drawn here on this Mac — no account, no cost per image, no watermark.",
+      "Describe a picture and it is drawn on this Mac, free and without a watermark.",
   },
   {
     key: "settings",
@@ -1120,9 +1120,22 @@ function App() {
   }
 
   const current = PAGES.find((p) => p.key === page) ?? PAGES[0];
+  const navButton = (p: (typeof PAGES)[number]) => (
+    <button
+      key={p.key}
+      data-page={p.key}
+      className={p.key === page ? "nav active" : "nav"}
+      onClick={() => setPage(p.key)}
+      aria-current={p.key === page ? "page" : undefined}
+      title={p.blurb}
+    >
+      <Icon name={p.key} />
+      <span>{p.label}</span>
+    </button>
+  );
 
   return (
-    <div className="shell">
+    <div className="shell" data-page={page}>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">
@@ -1130,25 +1143,18 @@ function App() {
           </span>
           <span className="brand-text">
             <strong>Throughline</strong>
-            <span>An idea to a published video, on this Mac</span>
+            <span>From idea to published</span>
           </span>
         </div>
 
         <nav className="nav-list">
-          {PAGES.filter((p) => !p.hidden).map((p) => (
-            <button
-              key={p.key}
-              className={p.key === page ? "nav active" : "nav"}
-              onClick={() => setPage(p.key)}
-              title={p.blurb}
-            >
-              <Icon name={p.key} />
-              <span>{p.label}</span>
-            </button>
-          ))}
+          {PAGES.filter((p) => !p.hidden && p.key !== "settings").map(navButton)}
         </nav>
 
+        {/* Settings sits apart, at the bottom: the list above is things to
+            make, and it is not one of them. */}
         <div className="side-foot">
+          {PAGES.filter((p) => p.key === "settings").map(navButton)}
           <EngineBadge status={status} health={health} />
         </div>
       </aside>
@@ -1159,9 +1165,14 @@ function App() {
 
       <div className="main">
         <header className="topbar">
-          <div className="topbar-text">
-            <h1>{current.title}</h1>
-            <p>{current.blurb}</p>
+          <div className="topbar-lead">
+            <span className="topbar-mark">
+              <Icon name={current.key} />
+            </span>
+            <div className="topbar-text">
+              <h1>{current.title}</h1>
+              <p>{current.blurb}</p>
+            </div>
           </div>
           <div className="topbar-side">
             {/* The voice, everywhere. It used to be two sidebar pages you had

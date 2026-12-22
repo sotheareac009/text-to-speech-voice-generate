@@ -537,7 +537,8 @@ export default function Images() {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !running) draw();
           }}
         />
-        <label className="switch" style={{ marginTop: 12 }}>
+        <div className="switches">
+        <label className="switch">
           <input
             type="checkbox"
             checked={improve}
@@ -545,10 +546,11 @@ export default function Images() {
           />
           <span>Let Claude put it into the English the model reads</span>
         </label>
-        <label className="switch" style={{ marginTop: 8 }}>
+        <label className="switch">
           <input type="checkbox" checked={khmer} onChange={(e) => setKhmer(e.target.checked)} />
           <span>Khmer mode — Cambodia, not Thailand or Vietnam</span>
         </label>
+        </div>
         {khmer && (
           <p className="hint muted">
             Khmer people and Khmer surroundings: colonial shophouses, naga roofs, remork tuk-tuks,

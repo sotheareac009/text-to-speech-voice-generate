@@ -74,7 +74,7 @@ export function SaveFolder({
         </label>
         {native && (
           <button
-            className="btn"
+            className="btn ghost"
             disabled={disabled || opening}
             style={{ marginTop: 0 }}
             onClick={browse}
@@ -83,7 +83,7 @@ export function SaveFolder({
           </button>
         )}
         {value && !disabled && (
-          <button className="btn" style={{ marginTop: 0 }} onClick={() => onChange("")}>
+          <button className="btn ghost" style={{ marginTop: 0 }} onClick={() => onChange("")}>
             Clear
           </button>
         )}

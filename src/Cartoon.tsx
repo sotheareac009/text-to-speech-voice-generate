@@ -993,7 +993,7 @@ export default function Cartoon() {
           </label>
           <p className="hint muted">
             {auto
-              ? "A five-hour window that runs out at ten in the evening comes back in the middle of the night, and an hour of drawing cannot wait for somebody to wake up and press a button. The engine checks every minute and starts where it stopped — so long as this machine is awake and the engine is running. It leaves alone anything that stopped for a reason other than the limit, because that would only break again on a timer."
+              ? "The engine checks every minute and starts where it stopped, as long as this Mac is awake and the engine is running. Anything that stopped for another reason waits for you."
               : "Stopped films wait for you instead. Nothing is lost either way — the frames and the voice stay on disk until you resume or discard them."}
           </p>
           {putDown && (
@@ -1145,9 +1145,8 @@ export default function Cartoon() {
           />
         </label>
         <p className="hint muted">
-          The same man in every film: fifties or sixties, a red-and-white checkered krama tied round his
-          head, an earth-tone shirt, calm while everyone else doubts him. Only his name is set here — put
-          both spellings as <code>{DEFAULT_CHARACTER}</code> and each language uses its own. Empty means{" "}
+          The same man in every film: a palm-leaf hat, a red krama round his neck and a blue buttoned
+          shirt, calm while everyone else doubts him. Only his name is set here — put both spellings as <code>{DEFAULT_CHARACTER}</code> and each language uses its own. Empty means{" "}
           {DEFAULT_CHARACTER}.
         </p>
         <div className="vd-row">
@@ -1289,7 +1288,7 @@ export default function Cartoon() {
               */}
             <div className="sample-row">
               <button
-                className="btn"
+                className="btn ghost"
                 onClick={() => void writeAll()}
                 disabled={writing || running || !ideaList.length}
               >
@@ -1379,7 +1378,7 @@ export default function Cartoon() {
         ) : (
           <>
         <div className="sample-row">
-          <button className="btn" onClick={write} disabled={writing || running || !idea.trim()}>
+          <button className={script ? "btn ghost" : "btn primary"} onClick={write} disabled={writing || running || !idea.trim()}>
             {writing ? `Writing… ${clock}` : script ? "Write it again" : "Write the script"}
           </button>
           {script.trim() && (
@@ -1558,7 +1557,7 @@ export default function Cartoon() {
           </p>
         )}
 
-        {error && <p className="error">{error}</p>}
+        {error && <div className="alert" style={{ marginTop: 12 }}>{error}</div>}
 
         {playing && !running && (
           <>
