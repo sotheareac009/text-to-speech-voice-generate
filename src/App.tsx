@@ -45,6 +45,7 @@ import Batch from "./Batch";
 import { looksLikeScript, readScript, sceneLabel, spokenScenes } from "./script";
 import Explainer from "./Explainer";
 import Cartoon from "./Cartoon";
+import { ClaudeUsage } from "./ClaudeUsage";
 import Images from "./Images";
 import { refreshVoices, useTuner } from "./Picker";
 import { VoiceDialog, openVoiceDialog, useVoiceSettings } from "./VoiceDialog";
@@ -1155,6 +1156,7 @@ function App() {
             make, and it is not one of them. */}
         <div className="side-foot">
           {PAGES.filter((p) => p.key === "settings").map(navButton)}
+          <ClaudeUsage />
           <EngineBadge status={status} health={health} />
         </div>
       </aside>

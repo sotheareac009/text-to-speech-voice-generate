@@ -1785,11 +1785,9 @@ export default function Cartoon() {
         {/*
           * How much allowance is left, where the decision to spend it is made.
           *
-          * The engine only learns this figure inside a run — there is no way
-          * to ask without spending some — so it is the reading from the last
-          * job rather than this second's, and it says so. Before anything has
-          * been run there is nothing to say, and it says nothing rather than
-          * nought.
+          * The last reading the engine has, from a job or from the bar in the
+          * sidebar, and it says when that was. Before there is one it says
+          * nothing rather than nought.
           */}
         {allowance.used !== null && (
           <p className="hint muted">

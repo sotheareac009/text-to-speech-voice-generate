@@ -269,6 +269,24 @@ body {
   color: var(--fg-soft);
 }
 
+/* The Claude session: Claude's own colour whatever the page's is, because it
+   is the one thing in the rail that is not about this app. */
+.usage { display: grid; gap: 7px; padding: 11px 13px 10px; border: 1px solid var(--border); border-radius: 11px; background: color-mix(in srgb, var(--surface) 60%, transparent); }
+.usage-who { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.usage-who strong { min-width: 0; font-size: 0.82rem; font-weight: 620; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-who i { flex: none; padding: 1px 7px; border-radius: var(--r-pill); background: color-mix(in srgb, #d97757 18%, transparent); color: var(--fg-soft); font-style: normal; font-size: 0.66rem; font-weight: 600; text-transform: capitalize; }
+.usage-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 0.78rem; font-weight: 550; color: var(--fg-soft); white-space: nowrap; }
+.usage-line i { font-style: normal; font-weight: 450; color: var(--muted); }
+.usage-line strong { font-size: 0.84rem; font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
+.usage-bar { display: block; height: 6px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.usage-bar > i { display: block; height: 100%; border-radius: inherit; background: #d97757; transition: width var(--slow); }
+.usage.high .usage-bar > i { background: var(--warn); }
+.usage.full .usage-bar > i { background: var(--bad); }
+.usage.full .usage-line strong { color: var(--bad); }
+.usage small { font-size: 0.7rem; color: var(--muted); }
+.usage.off { gap: 3px; }
+.usage.off strong { font-size: 0.78rem; font-weight: 600; }
+
 /* ===========================================================================
    Top bar and page body
    =========================================================================== */
@@ -1107,6 +1125,10 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
     padding-top: 0;
     border-top: none;
   }
+  .usage { flex: 0 0 auto; width: 84px; gap: 5px; padding: 5px 9px 7px; }
+  .usage-who, .usage-line > span, .usage small { display: none; }
+  .usage-line { justify-content: center; }
+  .usage.off { width: auto; }
   .side-foot .badge { padding: 0 4px 0 8px; border: 0; background: none; white-space: nowrap; }
   .topbar { padding: 16px 20px 10px; }
   .topbar-mark { width: 38px; height: 38px; flex-basis: 38px; border-radius: 11px; }

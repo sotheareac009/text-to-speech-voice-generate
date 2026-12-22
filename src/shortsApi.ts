@@ -726,6 +726,28 @@ export const getAllowance = () =>
     )
     .catch(() => ({ used: null, resets: null, at: null }));
 
+export interface ClaudeLimit {
+  /** 0 to 100. */
+  percent: number;
+  resets: number | null;
+}
+
+/** The Claude plan's own limits, for everything the account does. */
+export interface ClaudeUsage {
+  state: "ok" | "missing" | "signedOut" | "unknown";
+  session: ClaudeLimit | null;
+  week: ClaudeLimit | null;
+  /** Whose plan it is. Absent from an engine that does not say. */
+  account?: { name: string; email: string; plan: string } | null;
+  at: number;
+}
+
+/** Null when there is no engine, or one from before it could be asked. */
+export const getUsage = (): Promise<ClaudeUsage | null> =>
+  fetch(`${BASE}/api/usage`)
+    .then((r) => (r.ok ? (r.json() as Promise<ClaudeUsage>) : null))
+    .catch(() => null);
+
 export const getCartoons = () =>
   fetch(`${BASE}/api/cartoons`).then((r) => {
     if (r.status === 404) {
