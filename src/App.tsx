@@ -1753,12 +1753,14 @@ function useTheme(): [Theme, (t: Theme) => void, "light" | "dark"] {
   return [theme, setTheme, resolved];
 }
 
-/** The mark in the corner: four bars, the shape of a level meter. */
+/** The logo: an idea, the voice it becomes, and the film at the end, on one line. */
 function Mark() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
-      <path d="M5 10v4M9.6 6.5v11M14.4 8.6v6.8M19 10.6v2.8" />
+    <svg width="28" height="28" viewBox="0 0 1024 1024" fill="none" stroke="currentColor"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="184" cy="512" r="58" fill="currentColor" stroke="none" />
+      <path strokeWidth="80" d="M184 512C256 512 244 352 330 352S414 672 498 672S580 512 690 512" />
+      <path strokeWidth="60" fill="currentColor" d="M684 374L864 512L684 650Z" />
     </svg>
   );
 }

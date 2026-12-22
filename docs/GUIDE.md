@@ -1,0 +1,254 @@
+# Throughline: full guide
+
+For a developer setting up Throughline on a new Mac, and for anyone using it day to day.
+
+- [1. How it fits together](#1-how-it-fits-together)
+- [2. Set up a new computer](#2-set-up-a-new-computer)
+- [3. Start it every day](#3-start-it-every-day)
+- [4. Use each page](#4-use-each-page)
+- [5. Claude usage and limits](#5-claude-usage-and-limits)
+- [6. Publish](#6-publish)
+- [7. Fix problems](#7-fix-problems)
+- [8. Private files and backups](#8-private-files-and-backups)
+
+## 1. How it fits together
+
+There are two projects. Keep them **next to each other**, with these names:
+
+```
+your-folder/
+  voice-clone-tts/    the Throughline app and the voice engine
+  shorts-studio/      the video engine
+```
+
+| Part | Port | Started by |
+|---|---|---|
+| Throughline app | – | You |
+| Voice engine | 8008 | The app, by itself |
+| Shorts engine | 8787 | You, in Terminal |
+
+The shorts engine runs the `claude` command on the same computer. **Each person uses their own Claude account and their own limits.** No Claude key is shared or stored in either project.
+
+## 2. Set up a new computer
+
+These steps are for a Mac with Apple Silicon and macOS 12 or later. The first setup downloads several gigabytes.
+
+### Step 1: Install the tools
+
+Install [Homebrew](https://brew.sh), then:
+
+```bash
+xcode-select --install
+brew install node python@3.11 ffmpeg@7 rust
+npm install -g @anthropic-ai/claude-code
+```
+
+It must be `ffmpeg@7`. Homebrew's normal `ffmpeg` cannot draw captions.
+
+### Step 2: Sign in to Claude
+
+You need a Claude plan that includes Claude Code.
+
+```bash
+claude auth status
+```
+
+If it does not show your account, run `claude` once and sign in. Signing in with the Claude Code extension in VS Code is normally shared with this command, but the command itself must still be installed.
+
+### Step 3: Download both projects
+
+```bash
+git clone -b windows-exe git@github.com:sotheareac009/text-to-speech-voice-generate.git voice-clone-tts
+git clone -b shorts-engine git@github.com:sotheareac009/shorts-studio.git
+```
+
+If GitHub says *Permission denied* or *Repository not found*, ask the owner to give you access, and check that your SSH key is added to GitHub.
+
+### Step 4: Set up Throughline
+
+```bash
+cd voice-clone-tts
+npm install
+cd python
+python3.11 -m venv .venv-voxcpm
+.venv-voxcpm/bin/pip install --upgrade pip
+.venv-voxcpm/bin/pip install -r requirements.txt
+cd ../..
+```
+
+### Step 5: Set up the shorts engine
+
+```bash
+cd shorts-studio
+npm install
+cp .env.example .env
+cd kit/cartoon
+npm install
+npx playwright install chromium
+cd ../..
+```
+
+Open `.env` and add your own `POLLINATIONS_API_KEY` if you want full-size pictures. Cartoons and explainers do not need it.
+
+### Step 6: Set up cartoons
+
+1. Ask the project owner for the `cartoon-audio-short` `SKILL.md`.
+2. Save it as `~/.claude/skills/cartoon-audio-short/SKILL.md`.
+3. Check that `python3` can make the music and effects:
+
+   ```bash
+   python3 -c "import numpy, scipy" && echo ready
+   ```
+
+   If it does not say `ready`:
+
+   ```bash
+   python3 -m pip install numpy scipy
+   ```
+
+   If that says *externally-managed-environment*, run it again with `--break-system-packages` at the end.
+
+### Step 7: Try it
+
+Start both parts (next section), then make the smallest things first:
+
+1. **Studio:** type a sentence and generate speech. The first time also downloads the voice model, about 5 GB.
+2. **Cartoon:** choose 15 seconds and one language.
+
+## 3. Start it every day
+
+Terminal window 1:
+
+```bash
+cd voice-clone-tts
+npm run tauri dev
+```
+
+Terminal window 2:
+
+```bash
+cd shorts-studio
+npm run dev
+```
+
+Wait for **Engine ready** in the app. Leave both windows open while you work.
+
+**While a video is being made:** don't close the second window, and don't save files in `shorts-studio/server/`. Either one stops the video.
+
+If you installed the app from a DMG, open Throughline from Applications instead of using window 1. You still need window 2.
+
+## 4. Use each page
+
+### Studio and Voices
+
+**Studio** turns text into speech. Click the voice or the reading style to change them. **Voices** makes a new voice from a clean sample of 20 to 30 seconds. Only clone a voice you have permission to use.
+
+The button beside the theme button opens the voice settings. They are shared by every page.
+
+### Shorts and Batch
+
+**Shorts** makes one video:
+
+1. Enter an idea and choose the languages.
+2. Write the script, then read it and correct it.
+3. Choose the voice, pictures and captions.
+4. Render.
+
+**Batch** does the same for a list of ideas. If you choose two languages, you get two videos for each idea, each with its own script, voice and captions.
+
+### Cartoon
+
+1. Choose **One cartoon** or **Several at once**.
+2. Enter your idea. Under **Character**, keep Pu Mao or use your own:
+   - **Preview character** draws a new one from the name and appearance you enter.
+   - **Show characters** lists the ones you already have. You can choose, rename or delete them there.
+3. Choose the length (15 to 90 seconds), the languages, the captions and the music level.
+4. Press **Write the script**. Read it and correct it: this is the cheapest moment to change something.
+5. Press **Make the cartoon**.
+
+A cartoon takes a long time, because every frame is drawn on your computer. You can pause and press **Resume** later. The voice and the frames already drawn are kept.
+
+With several languages, the cartoon is drawn once and then given a new voice for each language.
+
+**Sound:** laughs, falls, thunder and other story sounds are kept clearly audible. Music and background sounds such as wind and rain stay low under the voice. The **Music** setting changes both.
+
+### Explainer
+
+Makes a teaching video. Enter the topic, the length and the language. It writes the lesson, speaks it and draws the steps to match the voice.
+
+### Pictures
+
+Makes images with the picture model set in `shorts-studio/.env`.
+
+## 5. Claude usage and limits
+
+- The **Claude session** box in the sidebar shows your account, your plan, how much of the 5-hour session is used and when it resets.
+- Cartoons and explainers use the most.
+- If you reach the limit in the middle of a cartoon, nothing drawn is lost. With auto-resume on, it continues by itself after the limit resets. The app's shorts engine must still be running. You can also press **Resume** yourself.
+
+## 6. Publish
+
+### YouTube
+
+First, create your own Google client. The steps are inside `voice-clone-tts/.env.example`. Copy that file to `.env`, fill in the two values, and start the app again.
+
+Then open **Publish to YouTube** under a finished video, connect your account once, check the title and description, and upload now or on a schedule.
+
+Until Google has reviewed your project, videos uploaded this way are **forced to private**. You can change them to public yourself in YouTube Studio.
+
+### Facebook and TikTok
+
+Available for Shorts and Batch. A browser window opens. Sign in once, choose the page or account, and the app fills in the post and publishes it. These websites change often. If a step stops, the browser stays open so you can finish by hand.
+
+## 7. Fix problems
+
+| What you see | What to do |
+|---|---|
+| **The shorts engine isn't running** | In `shorts-studio`, run `npm run dev`, then press **Look again**. |
+| Claude Code is not found | Run `npm install -g @anthropic-ai/claude-code`, then restart the shorts engine. |
+| Claude asks you to sign in | Run `claude` in Terminal and sign in. |
+| Captions cannot be burned, or *no libass* | Run `brew install ffmpeg@7`, then restart the shorts engine. |
+| The cartoon kit has no packages installed | In `shorts-studio/kit/cartoon`, run `npm install`. |
+| *Executable doesn't exist* while drawing | In `shorts-studio/kit/cartoon`, run `npx playwright install chromium`. |
+| *No python with numpy and scipy was found* | Do part 3 of [Step 6](#step-6-set-up-cartoons). |
+| The voice engine is slow or runs out of memory | In the app's engine screen, under **How it runs**, choose **CPU only**. This is common with 16 GB of memory. |
+| The voice engine does not start | Choose **Start it again**, then **Reinstall the engine**. This often follows a Python update. |
+| *Port 1420 is already in use* | Throughline is already running from another Terminal window. Use that one, or close it first. |
+| Pictures are small or have a watermark | Add a `POLLINATIONS_API_KEY`, or add credit to that account. |
+| macOS says the installed app can't be opened | Run `xattr -dr com.apple.quarantine /Applications/Throughline.app`. Do this only for a copy you got from the project owner. |
+
+To see the voice engine's own errors, close Throughline and run the engine alone:
+
+```bash
+cd voice-clone-tts/python
+.venv-voxcpm/bin/python server.py
+```
+
+## 8. Private files and backups
+
+**Never share these or add them to GitHub:**
+
+- `.env` in both projects: your private keys
+- `shorts-studio/data/accounts/`: signed-in Facebook and TikTok sessions
+
+**Your work is not on GitHub.** Downloading the code on another computer does not bring your videos, characters or voices. To back them up, copy:
+
+| Folder | What is in it |
+|---|---|
+| `shorts-studio/data/videos`, `cartoons`, `explainers` | Finished videos |
+| `shorts-studio/data/cast` | Your cartoon characters |
+| `voice-clone-tts/python/data` | Voices, when you run from source |
+| `~/Library/Application Support/com.sotheareach.voice-clone-tts/data` | Voices, when you use the installed app |
+
+`shorts-studio/data/work` can grow very large. It holds what **Resume** needs, and the frames used to remake a cartoon in another language. Delete a film's folder there only when you need neither.
+
+## For developers
+
+Before you commit:
+
+```bash
+cd voice-clone-tts && npm test && npm run build
+cd ../shorts-studio && npm run check
+```
+
+To understand why something is built the way it is, read `docs/HOW-IT-WORKS.md` in each project.

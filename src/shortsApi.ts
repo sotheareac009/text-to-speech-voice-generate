@@ -660,6 +660,17 @@ export interface Spent {
   /** What the window read when it finished, 0-1, and when it resets. */
   used?: number;
   resets?: number;
+  /** Where the tokens went, in working order, adding up to the total. */
+  steps?: SpentStep[];
+  /** How many of `inTokens` were the conversation so far, read again. */
+  reread?: number;
+}
+
+export interface SpentStep {
+  key: "plan" | "build" | "check" | "frames" | "sound" | "finish" | "other";
+  inTokens: number;
+  outTokens: number;
+  turns: number;
 }
 
 export interface CartoonItem {

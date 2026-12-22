@@ -64,6 +64,7 @@ import {
   type CastEntry,
   type MusicLevel,
   type Spent,
+  type SpentStep,
   type UnfinishedBatch,
   type UnfinishedCartoon,
 } from "./shortsApi";
@@ -331,6 +332,68 @@ function CostGauge({ spent }: { spent: Spent }) {
   );
 }
 
+/** What each step is called, and what is in it. */
+const STEP_SAID: Record<SpentStep["key"], [name: string, what: string]> = {
+  plan: ["Planning", "Reading the script and tools, planning the shots"],
+  build: ["Drawing characters and scenes", "Writing the world, the cast and their movement"],
+  check: ["Checking test pictures", "Looking at sample frames for mistakes"],
+  frames: ["Rendering the frames", "Starting the render and waiting on it"],
+  sound: ["Music and sound effects", "Writing and mixing the sound under the voice"],
+  finish: ["Putting the film together", "Encoding and the last check"],
+  other: ["Earlier attempts", "Counted, but the record of which step is gone"],
+};
+
+/**
+ * Where a film's tokens went, one line a step.
+ *
+ * The voice is listed at nought because it is the step people expect to find
+ * here: it is made on this computer and takes no Claude at all.
+ */
+function CostDetail({ spent, id }: { spent: Spent; id: string }) {
+  const total = spent.inTokens + spent.outTokens;
+  const rows = [
+    { key: "voice", name: "Voice", what: "Spoken on this computer, no Claude tokens", tokens: 0, turns: 0 },
+    ...(spent.steps ?? []).map((s) => ({
+      key: s.key as string,
+      name: STEP_SAID[s.key]?.[0] ?? s.key,
+      what: STEP_SAID[s.key]?.[1] ?? "",
+      tokens: s.inTokens + s.outTokens,
+      turns: s.turns,
+    })),
+  ];
+  const most = Math.max(1, ...rows.map((r) => r.tokens));
+  return (
+    <div className="cost-detail" id={id}>
+      <ul>
+        {rows.map((r) => {
+          const share = total ? (r.tokens / total) * 100 : 0;
+          return (
+            <li key={r.key}>
+              <span className="cost-step">
+                <strong>{r.name}</strong>
+                <span>{r.what}</span>
+              </span>
+              <span className="cost-bar" aria-hidden="true">
+                <i style={{ width: `${(r.tokens / most) * 100}%` }} />
+              </span>
+              <span className="cost-num" title={`${r.tokens.toLocaleString()} tokens over ${r.turns} replies`}>
+                <strong>{inTokens(r.tokens)}</strong>
+                <span>{share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`}</span>
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <p>
+        {spent.reread
+          ? `${inTokens(spent.reread)} of the ${inTokens(total)} is Claude re-reading its own work, which it does before every reply. It wrote ${inTokens(spent.outTokens)} new tokens. `
+          : ""}
+        Writing the script and translating are not counted here.
+      </p>
+    </div>
+  );
+}
+
 /** A time, with the day on it only when it is not today. */
 function when(ms: number): string {
   const at = new Date(ms);
@@ -509,6 +572,8 @@ export default function Cartoon() {
 
   /** Which language of a finished cartoon is in the player. */
   const [shown, setShown] = useState("");
+  /** Whose token detail is open in the list; one at a time. */
+  const [costOpen, setCostOpen] = useState("");
 
   const [began, setBegan] = useState(0);
   const [now, setNow] = useState(0);
@@ -1949,7 +2014,10 @@ export default function Cartoon() {
         <Block title="Cartoons" note="Everything made here, newest first.">
           <div className="takes">
             {items.map((item) => (
-              <div key={item.id} className={made?.id === item.id ? "take active" : "take"}>
+              <div
+                key={item.id}
+                className={`take${made?.id === item.id ? " active" : ""}${costOpen === item.id ? " opened" : ""}`}
+              >
                 <button
                   className={item.spent ? "take-main costed" : "take-main"}
                   onClick={() => {
@@ -1975,6 +2043,28 @@ export default function Cartoon() {
                       one. Down one edge, so the rings compare at a glance. */}
                   {item.spent && <CostGauge spent={item.spent} />}
                 </button>
+                {!!item.spent?.steps?.length && (
+                  <button
+                    type="button"
+                    className="cost-toggle"
+                    aria-expanded={costOpen === item.id}
+                    aria-controls={`cost-${item.id}`}
+                    aria-label={`Where the tokens went: ${item.title}`}
+                    title={costOpen === item.id ? "Hide where the tokens went" : "See where the tokens went"}
+                    onClick={() => setCostOpen(costOpen === item.id ? "" : item.id)}
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                      <path
+                        d="M5 8l7 8 7-8"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                )}
                 <button
                   className="btn ghost tiny"
                   onClick={() => forget(item)}
@@ -1982,6 +2072,9 @@ export default function Cartoon() {
                 >
                   Delete
                 </button>
+                {costOpen === item.id && item.spent?.steps && (
+                  <CostDetail spent={item.spent} id={`cost-${item.id}`} />
+                )}
               </div>
             ))}
           </div>
