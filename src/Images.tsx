@@ -136,7 +136,7 @@ export default function Images() {
     return (
       <Block
         title="The shorts engine isn't running"
-        note="Pictures are drawn by the same engine as Shorts. Voice Studio does not start it — you do, once, in a terminal."
+        note="Pictures are drawn by the same engine as Shorts. Throughline does not start it — you do, once, in a terminal."
       >
         <pre className="setup-log" style={{ marginTop: 0 }}>
           cd ~/Desktop/Reach/shorts-studio{"\n"}npm run dev

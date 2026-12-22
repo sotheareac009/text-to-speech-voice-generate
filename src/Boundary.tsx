@@ -37,7 +37,7 @@ export default class Boundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     // Kept in the console, where the stack is readable and copyable.
-    console.error("Voice Studio stopped drawing:", error, info.componentStack);
+    console.error("Throughline stopped drawing:", error, info.componentStack);
   }
 
   render() {
@@ -45,7 +45,7 @@ export default class Boundary extends Component<Props, State> {
     if (!error) return this.props.children;
     return (
       <div className="boundary">
-        <h1>Voice Studio stopped drawing</h1>
+        <h1>Throughline stopped drawing</h1>
         <p className="boundary-note">
           Nothing has been lost — your takes are on disk and the scenes you have
           voiced are still listed. This is the window, not the work.

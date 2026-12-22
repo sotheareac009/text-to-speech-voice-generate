@@ -480,7 +480,7 @@ async function readWith(
     if (started.status === 404 || started.status === 422) {
       throw new Error(
         `This engine is running older code than the app (${said}). ` +
-          "Quit Voice Studio and open it again.",
+          "Quit Throughline and open it again.",
       );
     }
     throw new Error(said);

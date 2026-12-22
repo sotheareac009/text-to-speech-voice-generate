@@ -352,7 +352,7 @@ export function Publish({ videos }: { videos: ShortVideo[] }) {
     >
       {!native ? (
         <p className="note">
-          Signing in to Google happens in the app, not in a browser tab — open Voice Studio
+          Signing in to Google happens in the app, not in a browser tab — open Throughline
           to publish.
         </p>
       ) : !desk ? (

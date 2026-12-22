@@ -1099,7 +1099,7 @@ function App() {
             <Mark />
           </span>
           <div>
-            <h1>Voice Studio</h1>
+            <h1>Throughline</h1>
             <p>
               {engine.installed
                 ? "The engine's libraries have changed since this one was installed."
@@ -1129,8 +1129,8 @@ function App() {
             <Mark />
           </span>
           <span className="brand-text">
-            <strong>Voice Studio</strong>
-            <span>30 languages, on this Mac</span>
+            <strong>Throughline</strong>
+            <span>An idea to a published video, on this Mac</span>
           </span>
         </div>
 
@@ -1272,7 +1272,7 @@ function App() {
                       {engineTooOld ? (
                         <span className="count scene-check off">
                           ⚠ This engine is running older code than the app and cannot read a
-                          script. Quit Voice Studio and open it again.
+                          script. Quit Throughline and open it again.
                         </span>
                       ) : (
                         <span className="count">
@@ -2179,7 +2179,7 @@ function SetupCard({
                 </p>
               )}
               <p>
-                Use <strong>Install</strong> on the Python row below and Voice Studio will
+                Use <strong>Install</strong> on the Python row below and Throughline will
                 fetch it {ON_WINDOWS ? "through winget" : "through Homebrew"} — nothing to
                 download by hand, no administrator, and no restart afterwards.
                 {list.pythonRejected.length > 0
@@ -2205,7 +2205,7 @@ function SetupCard({
               </p>
               <p>
                 Reconnect and this message clears by itself — there is no need to restart
-                Voice Studio.
+                Throughline.
               </p>
             </div>
           )}

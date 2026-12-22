@@ -8,7 +8,7 @@
  *
  * That engine is started separately (`npm run dev` in ../shorts-studio),
  * because it needs Node, the Claude CLI and an ffmpeg built with libass, none
- * of which Voice Studio installs. When it is not running this page says so and
+ * of which Throughline installs. When it is not running this page says so and
  * says what to type, rather than showing dead controls.
  */
 
@@ -388,7 +388,7 @@ export default function Shorts() {
     return (
       <Block
         title="The shorts engine isn't running"
-        note="Shorts are made by a second engine that lives beside this app. It needs Node, the Claude Code CLI and an ffmpeg with libass, so Voice Studio does not install or start it — you do, once, in a terminal."
+        note="Shorts are made by a second engine that lives beside this app. It needs Node, the Claude Code CLI and an ffmpeg with libass, so Throughline does not install or start it — you do, once, in a terminal."
       >
         <pre className="setup-log" style={{ marginTop: 0 }}>
           cd ~/Desktop/Reach/shorts-studio{"\n"}npm run dev

@@ -3,7 +3,7 @@
  *
  * That engine is a separate process (`npm run dev` in ../shorts-studio) rather
  * than something this app starts: it needs Node, the Claude CLI and an ffmpeg
- * with libass, none of which Voice Studio installs. So this talks to it when it
+ * with libass, none of which Throughline installs. So this talks to it when it
  * is there and says plainly when it is not — see `getShortsConfig`.
  */
 
@@ -337,6 +337,26 @@ export const cancelJob = (jobId: string) =>
     .then((r) => r.json() as Promise<{ cancelled: boolean }>)
     .catch(() => ({ cancelled: false }));
 
+/**
+ * Put a job down for now, rather than throwing it away.
+ *
+ * The same stop underneath — everything already on disk survives either way —
+ * but the engine writes down where it got to and why, so a cartoon comes back
+ * as a Resume button instead of an hour of drawing reported as a failure. An
+ * engine from before this existed has no such route; cancelling is then the
+ * honest fallback, because the work is kept either way.
+ */
+export const pauseJob = async (jobId: string): Promise<{ paused: boolean }> => {
+  try {
+    const res = await fetch(`${BASE}/api/jobs/${jobId}/pause`, { method: "POST" });
+    if (res.ok) return (await res.json()) as { paused: boolean };
+    const { cancelled } = await cancelJob(jobId);
+    return { paused: cancelled };
+  } catch {
+    return { paused: false };
+  }
+};
+
 export const deleteShort = (id: string) =>
   fetch(`${BASE}/api/jobs/${id}`, { method: "DELETE" }).then((r) => r.json());
 
@@ -620,6 +640,28 @@ export const explainerPath = (file: string) =>
  * The engine writes and speaks; the cartoon-audio-short skill animates.
  */
 
+/**
+ * What a film cost, as the engine measured it.
+ *
+ * The percentage is not worked out from the tokens — it cannot be, because
+ * nobody publishes what a five-hour window holds and it is not a token count.
+ * The engine reads the live window off the CLI at the start of the drawing
+ * and at the end, and the difference is the share. Which is why it can be
+ * missing: there may have been nothing to compare.
+ */
+export interface Spent {
+  inTokens: number;
+  outTokens: number;
+  turns: number;
+  /** Share of one five-hour window, 0-100. Absent when it could not be measured. */
+  percent?: number;
+  /** The window reset while it was drawing, so no one share describes it. */
+  spannedReset?: boolean;
+  /** What the window read when it finished, 0-1, and when it resets. */
+  used?: number;
+  resets?: number;
+}
+
 export interface CartoonItem {
   id: string;
   title: string;
@@ -643,6 +685,8 @@ export interface CartoonItem {
   also?: CartoonItem[];
   /** Where your own copy of this one went, when a folder was given. */
   saved?: string;
+  /** What it cost to make: tokens, and the share of a five-hour window. */
+  spent?: Spent;
   request?: {
     idea?: string;
     seconds?: number;
@@ -662,6 +706,23 @@ export interface CartoonScript {
 }
 
 export const cartoonUrl = (file: string) => `${BASE}/cartoons/${file}`;
+
+/**
+ * How much of the five-hour allowance is gone, as last seen.
+ *
+ * "As last seen" is the whole of it: the figure only arrives inside a run, so
+ * the engine cannot ask without spending some, and before anything has been
+ * run there is no answer. Everything is null in that case rather than nought,
+ * because nought would be a claim.
+ */
+export const getAllowance = () =>
+  fetch(`${BASE}/api/allowance`)
+    .then((r) =>
+      r.ok
+        ? (r.json() as Promise<{ used: number | null; resets: number | null; at: number | null }>)
+        : { used: null, resets: null, at: null },
+    )
+    .catch(() => ({ used: null, resets: null, at: null }));
 
 export const getCartoons = () =>
   fetch(`${BASE}/api/cartoons`).then((r) => {
@@ -752,21 +813,136 @@ export interface UnfinishedCartoon {
   updated: number;
   /** Why it stopped last time. */
   stopped?: {
-    why: "limit" | "other";
+    /**
+     * `paused` is the one the person chose. It is kept apart from the other
+     * two because it is the only one that is not a problem: nothing failed,
+     * nothing needs explaining, and the engine must never carry it on by
+     * itself — that is the whole meaning of putting something down.
+     */
+    why: "limit" | "paused" | "other";
     at: number;
     /** When the allowance comes back, if the CLI said so. */
     resets?: number;
     said: string;
   };
+  /**
+   * When the engine will carry this on by itself, or 0 for never.
+   *
+   * Worked out by the engine rather than here on purpose: it is a policy —
+   * a grace period, a backoff for a refusal that named no time, a cap on how
+   * many times a film that keeps breaking may be retried — and a page that
+   * computed its own answer would end up disagreeing with the engine about
+   * when something is going to happen.
+   */
+  resumeAt?: number;
+  /** It is on the queue right now, picked up by the engine itself. */
+  running?: boolean;
 }
 
-export const getUnfinishedCartoons = () =>
-  fetch(`${BASE}/api/cartoons/unfinished`).then((r) => {
+/**
+ * A list of cartoon ideas that is part way through.
+ *
+ * Ten cartoons is twenty hours of drawing across several allowance windows,
+ * so the list outlives any one run of the engine: the films already made are
+ * films, the one that was drawing keeps its own frames, and the ideas nobody
+ * has started are still a list of ideas.
+ */
+export interface UnfinishedBatch {
+  id: string;
+  title: string;
+  ideas: {
+    idea: string;
+    film?: string;
+    state: "waiting" | "done" | "failed";
+    title?: string;
+    why?: string;
+  }[];
+  /** How many are still to make, and how many are finished. */
+  left: number;
+  made: number;
+  created: number;
+  updated: number;
+  stopped?: UnfinishedCartoon["stopped"];
+  resumeAt?: number;
+  running?: boolean;
+}
+
+export interface UnfinishedCartoons {
+  /** Whether the engine carries stopped films on by itself. */
+  auto: boolean;
+  items: UnfinishedCartoon[];
+  batches: UnfinishedBatch[];
+}
+
+export const getUnfinishedCartoons = (): Promise<UnfinishedCartoons> =>
+  fetch(`${BASE}/api/cartoons/unfinished`).then(async (r) => {
     // An engine from before this existed has no such route, and an empty list
     // is the honest answer: there is nothing it could offer to carry on.
-    if (!r.ok) return { items: [] as UnfinishedCartoon[] };
-    return r.json() as Promise<{ items: UnfinishedCartoon[] }>;
+    if (!r.ok) return { auto: false, items: [], batches: [] };
+    const got = (await r.json()) as Partial<UnfinishedCartoons>;
+    // An engine from between the two also answers, with only half of this.
+    return { auto: got.auto ?? false, items: got.items ?? [], batches: got.batches ?? [] };
   });
+
+/**
+ * Turn carrying-on-by-itself on or off.
+ *
+ * Kept by the engine rather than in this window, because what it governs
+ * happens while the window is shut — that is the whole point of it.
+ */
+export const setAutoResume = (on: boolean) =>
+  post<{ on: boolean }>("/api/cartoons/auto", { on });
+
+/**
+ * A list of ideas, a cartoon each.
+ *
+ * Everything but the idea is shared, which is why this takes the same
+ * settings as one cartoon: ten films from one form, with no script to read on
+ * the way — that step is the one thing a list gives up.
+ */
+export interface CartoonIdea {
+  idea: string;
+  /**
+   * The script, if it was written and read before the list started.
+   *
+   * Optional, and that is the point: a list can be started from bare ideas
+   * and let each script be written as its turn comes, or the scripts can be
+   * read and edited first and handed over finished. The script is the timing
+   * — every frame is cut to the spoken length of it — so it is the last cheap
+   * moment to change anything about a film.
+   */
+  script?: string;
+  /** The title that came with that script. */
+  title?: string;
+}
+
+export const startCartoonBatch = (body: {
+  ideas: CartoonIdea[];
+  seconds: number;
+  language: string;
+  languages?: string[];
+  character?: string;
+  music?: MusicLevel;
+  captions?: boolean;
+  captionsAt?: "bottom" | "middle";
+  saveTo?: string;
+  voice: { key: string; style?: string; energy?: number; pace?: string; mastering?: string };
+}) => post<{ jobId: string }>("/api/cartoons/batch", body);
+
+/** Carry a list on from where it stopped. Nothing is sent; see the API. */
+export const resumeCartoonBatch = (id: string) =>
+  post<{ jobId: string }>(`/api/cartoons/batch/${encodeURIComponent(id)}/resume`, {});
+
+/** Throw the rest of a list away. Films that finished stay finished. */
+export async function discardCartoonBatch(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/cartoons/batch/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+}
 
 /**
  * Carry one on. Nothing is sent: every choice the film was made from is

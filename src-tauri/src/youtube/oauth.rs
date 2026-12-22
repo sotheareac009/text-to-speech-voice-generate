@@ -337,19 +337,19 @@ async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Resul
             page(
                 false,
                 "Sign-in cancelled",
-                "Nothing was connected. Close this tab and try again from Voice Studio.",
+                "Nothing was connected. Close this tab and try again from Throughline.",
             )
         } else if data.error.is_some() {
             page(
                 false,
                 "Google refused the request",
-                "Close this tab — Voice Studio will say what happened.",
+                "Close this tab — Throughline will say what happened.",
             )
         } else if data.code.is_some() && state_matches(expected_state, data.state.as_deref()) {
             page(
                 true,
                 "Connected",
-                "Your YouTube account is connected. You can close this tab and go back to Voice Studio.",
+                "Your YouTube account is connected. You can close this tab and go back to Throughline.",
             )
         } else {
             respond(&mut stream, 400, &page(false, "Missing parameters", "You can close this tab.")).await;
@@ -370,7 +370,7 @@ pub fn http() -> reqwest::Client {
         .timeout(Duration::from_secs(30))
         // Deliberately a product name and nothing else: no machine name, no
         // account, nothing about who is using it.
-        .user_agent(concat!("VoiceStudio/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Throughline/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_default()
 }

@@ -363,7 +363,7 @@ fn set_engine_mode(app: AppHandle, mode: String) -> Result<(), String> {
     if !owned && engine_already_up() {
         return Err(
             "Saved, but the engine running now was not started by this app, so it could not be \
-             restarted. Quit whatever started it and reopen Voice Studio."
+             restarted. Quit whatever started it and reopen Throughline."
                 .into(),
         );
     }
@@ -722,7 +722,7 @@ fn ensure_environment(app: &AppHandle, layout: &Layout) -> Result<(), String> {
     const HOW_TO_GET_PYTHON: &str = "No Python 3.10-3.13 found. Install Python 3.11 \
          from python.org/downloads and tick \"Add python.exe to PATH\" in the first \
          screen of the installer, or run `winget install Python.Python.3.11`. Then \
-         restart Voice Studio and try again.";
+         restart Throughline and try again.";
     #[cfg(not(windows))]
     const HOW_TO_GET_PYTHON: &str = "No Python 3.10-3.13 found. Install Python 3.11 \
          (brew install python@3.11, or python.org/downloads) and try again.";
@@ -906,7 +906,7 @@ fn install_environment(app: AppHandle) -> Result<(), String> {
 #[cfg(windows)]
 fn do_install_python(app: &AppHandle) -> Result<(), String> {
     if !has_tool("winget") {
-        return Err("This machine has no winget, so Voice Studio cannot install Python for \
+        return Err("This machine has no winget, so Throughline cannot install Python for \
              you. Get the Python 3.11 installer from python.org/downloads instead, and tick \
              \"Add python.exe to PATH\" on its first screen."
             .into());
@@ -937,7 +937,7 @@ fn do_install_python(app: &AppHandle) -> Result<(), String> {
         .into_iter()
         .find(|path| Path::new(path).exists())
         .ok_or(
-            "This machine has no Homebrew, so Voice Studio cannot install Python for you. \
+            "This machine has no Homebrew, so Throughline cannot install Python for you. \
              Get the Python 3.11 installer from python.org/downloads instead.",
         )?;
     let mut command = Command::new(brew);

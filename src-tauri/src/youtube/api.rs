@@ -345,7 +345,7 @@ pub async fn upload(
     let sender = reqwest::Client::builder()
         .https_only(true)
         .connect_timeout(std::time::Duration::from_secs(20))
-        .user_agent(concat!("VoiceStudio/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Throughline/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "Could not start the upload.".to_string())?;
 
