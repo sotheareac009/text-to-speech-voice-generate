@@ -742,7 +742,87 @@ export const writeCartoonScript = (body: {
   language: string;
   /** The channel's standing character. Empty means the engine's default. */
   character?: string;
+  /** What they look like, in the person's words. Empty means the default look. */
+  appearance?: string;
+  /** One particular drawing from the list of them, by id. */
+  cast?: string;
 }) => waitFor<CartoonScript>("/api/cartoon/script", body);
+
+/** One frame of the main character, drawn with the film's own kit. */
+export interface CharacterPreview {
+  /** Which drawing in the list; absent for the usual look. */
+  id?: string;
+  name: string;
+  /** The words it was drawn from; empty for the usual look. */
+  appearance: string;
+  /** A data URL. */
+  image: string;
+}
+
+/** Somebody drawn before, kept to be chosen from. */
+export interface CastEntry {
+  id: string;
+  /** May be empty: they were drawn without one. */
+  name: string;
+  /** Empty only for one drawn before the words were kept. */
+  appearance: string;
+  created: number;
+}
+
+/** `usual` is the channel's own man, who is always there. */
+export const castImage = (id: string) => `${BASE}/api/cast/${encodeURIComponent(id)}/image`;
+
+export async function getCast(): Promise<CastEntry[]> {
+  const res = await fetch(`${BASE}/api/cast`);
+  if (!res.ok) throw new Error(`The engine answered ${res.status}.`);
+  return ((await res.json()) as { items: CastEntry[] }).items;
+}
+
+export async function renameCast(id: string, name: string): Promise<CastEntry> {
+  const res = await fetch(`${BASE}/api/cast/${encodeURIComponent(id)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+  return (await res.json()) as CastEntry;
+}
+
+/** For good. Films already made have a copy of their own and are not touched. */
+export async function deleteCast(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/cast/${encodeURIComponent(id)}`, { method: "DELETE" });
+  // Already gone is what was asked for.
+  if (!res.ok && res.status !== 404) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+}
+
+/**
+ * Draw the main character once, to look at before making a film with them.
+ *
+ * The design is kept by the engine, so the film uses the one shown here.
+ * `again` designs another from the same words. The first one stays in the list.
+ */
+export const previewCharacter = async (body: {
+  character?: string;
+  appearance?: string;
+  /** One particular drawing from the list of them, by id. */
+  cast?: string;
+  again?: boolean;
+}): Promise<CharacterPreview> => {
+  try {
+    return await waitFor<CharacterPreview>("/api/cartoon/character", body);
+  } catch (e) {
+    // An engine started before this existed has no such address.
+    if (/answered 404|Route POST|Not Found/i.test((e as Error).message))
+      throw new Error("The shorts engine is an older version. Restart it, then try again.");
+    throw e;
+  }
+};
 
 export const startCartoon = (body: {
   idea: string;
@@ -759,10 +839,16 @@ export const startCartoon = (body: {
   /**
    * Who the film is about: the channel's standing character, by name.
    *
-   * A name only — the look is the channel's and does not change with it.
-   * Empty means the engine's own default character.
+   * A name only. Empty means the engine's own default character.
    */
   character?: string;
+  /**
+   * What they look like. Empty means the default look; the same words always
+   * give the same drawing, from one film to the next.
+   */
+  appearance?: string;
+  /** One particular drawing from the list of them, by id. */
+  cast?: string;
   /** How loud the music and effects sit under the voice. */
   music?: MusicLevel;
   /** Burn the spoken words into the picture, pop-and-highlight. On by default. */
@@ -922,6 +1008,9 @@ export const startCartoonBatch = (body: {
   language: string;
   languages?: string[];
   character?: string;
+  appearance?: string;
+  /** One particular drawing from the list of them, by id. */
+  cast?: string;
   music?: MusicLevel;
   captions?: boolean;
   captionsAt?: "bottom" | "middle";

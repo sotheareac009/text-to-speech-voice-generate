@@ -31,27 +31,35 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Block } from "./Block";
+import { CastDialog } from "./CastDialog";
+import { CastFull, FullIcon } from "./CastFull";
 import { SaveFolder } from "./SaveFolder";
 import { Sheet } from "./Sheet";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
 import {
   cartoonPath,
   cartoonUrl,
+  castImage,
   deleteCartoon,
+  deleteCast,
   discardCartoon,
   discardCartoonBatch,
   eventsUrl,
   getAllowance,
   getCartoons,
+  getCast,
   getUnfinishedCartoons,
+  renameCast,
   pauseJob,
   resumeCartoon,
   resumeCartoonBatch,
   setAutoResume,
   startCartoon,
   startCartoonBatch,
+  previewCharacter,
   writeCartoonScript,
   type CartoonItem,
+  type CastEntry,
   type MusicLevel,
   type Spent,
   type UnfinishedBatch,
@@ -65,10 +73,10 @@ const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"
 /**
  * The channel's standing character, when the box is left empty.
  *
- * Only his name is set here. What he looks like belongs to the engine and
- * does not change with it — the krama, the build, the earth-tone shirt and
- * the still, amused face are the same man whatever he is called, because a
- * channel is recognised by a silhouette rather than by a caption.
+ * What he looks like belongs to the engine and does not change with the name:
+ * a channel is recognised by a silhouette rather than by a caption. A look of
+ * the person's own is `appearance`, and the engine keeps that one the same
+ * from film to film too.
  */
 const DEFAULT_CHARACTER = "Pu Mao (ពូម៉ៅ)";
 
@@ -260,15 +268,66 @@ const inTokens = (n: number) =>
 function costSaid(spent: Spent | undefined): string {
   if (!spent) return "";
   const tokens = `${inTokens(spent.inTokens + spent.outTokens)} tokens`;
-  if (spent.spannedReset) return `${tokens} · ran across an allowance reset`;
+  if (spent.spannedReset) return `${tokens}, spread over more than one 5-hour session`;
   if (spent.percent === undefined) return tokens;
   const share = spent.percent >= 10 ? Math.round(spent.percent) : Number(spent.percent.toFixed(1));
-  return `${tokens} · ${share}% of a 5-hour window`;
+  return `${tokens}, ${share}% of a 5-hour session`;
 }
 
 /** How many films like this one fit in a single window. */
 const fitInAWindow = (spent: Spent | undefined) =>
   spent?.percent && spent.percent > 0 && !spent.spannedReset ? Math.floor(100 / spent.percent) : 0;
+
+/**
+ * The same cost, to be read at a glance: a ring filled to the share of one
+ * five-hour session, coloured by how heavy that is.
+ *
+ * A film that ran past a reset has no share to fill a ring with, so it gets a
+ * ring in two halves and the words — never a made-up number.
+ */
+function CostGauge({ spent }: { spent: Spent }) {
+  const tokens = `${inTokens(spent.inTokens + spent.outTokens)} tokens`;
+  const share = spent.spannedReset ? undefined : spent.percent;
+  const level = share === undefined ? "none" : share < 34 ? "light" : share < 67 ? "medium" : "heavy";
+  const said =
+    share === undefined ? "" : share < 1 ? "Under 1%" : `${Math.round(share)}%`;
+  const title =
+    share !== undefined
+      ? `While this was being made, ${said} of one 5-hour Claude session was used. ` +
+        "Anything else using Claude at the same time is counted in that too."
+      : spent.spannedReset
+        ? "The 5-hour limit reset while this was being made, so it used part of more than one session."
+        : "How much of a session this used could not be measured.";
+  return (
+    <span className={`cost ${level}`} title={title}>
+      {(share !== undefined || spent.spannedReset) && (
+        <svg viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+          <circle className="cost-track" cx="18" cy="18" r="14.5" pathLength={100} />
+          <circle
+            className="cost-fill"
+            cx="18"
+            cy="18"
+            r="14.5"
+            pathLength={100}
+            strokeDasharray={
+              share === undefined ? "38 12" : `${Math.max(3, Math.min(100, share))} 100`
+            }
+          />
+        </svg>
+      )}
+      <span className="cost-text">
+        {share !== undefined ? (
+          <strong>
+            {said} <i>of a session</i>
+          </strong>
+        ) : spent.spannedReset ? (
+          <strong>Across 2+ sessions</strong>
+        ) : null}
+        <span>{tokens}</span>
+      </span>
+    </span>
+  );
+}
 
 /** A time, with the day on it only when it is not today. */
 function when(ms: number): string {
@@ -399,6 +458,20 @@ export default function Cartoon() {
   /** Which of them is being written, so a long wait says where it is. */
   const [writeAt, setWriteAt] = useState(0);
   const [character, setCharacter] = useKept("character", "");
+  const [appearance, setAppearance] = useKept("appearance", "");
+  /** The drawing picked from the list. Empty means whoever the words give. */
+  const [cast, setCast] = useKept("cast", "");
+  /** Everybody drawn so far. Null until the engine has said. */
+  const [people, setPeople] = useState<CastEntry[] | null>(null);
+  /** Whether the list of them is open. */
+  const [casting, setCasting] = useState(false);
+  const closeCast = useCallback(() => setCasting(false), []);
+  /** Whether the previewed character fills the window. */
+  const [big, setBig] = useState(false);
+  const closeBig = useCallback(() => setBig(false), []);
+  /** Whether a character is being drawn. */
+  const [drawing, setDrawing] = useState(false);
+  const [seenError, setSeenError] = useState("");
   const [seconds, setSeconds] = useKept("seconds", 25);
   const [langs, setLangs] = useKept<string[]>("langs", firstLanguages());
   const [music, setMusic] = useKept<MusicLevel>("music", "normal");
@@ -448,6 +521,8 @@ export default function Cartoon() {
     // Read every time the library is: a job that just ended moved it, and it
     // is the number that decides whether to start another hour of drawing.
     getAllowance().then(setAllowance).catch(() => {});
+    // A film that finished may have added the character it designed.
+    getCast().then(setPeople).catch(() => {});
     getUnfinishedCartoons()
       .then((got) => {
         setOpen(got.items);
@@ -582,6 +657,93 @@ export default function Cartoon() {
     }
   }
 
+  const wordsNow = useRef(appearance);
+  wordsNow.current = appearance;
+  const tidy = (words: string) => words.replace(/[`\s]+/g, " ").trim().toLowerCase();
+
+  /**
+   * Which tile is lit: the one picked, or else the one the words would give,
+   * which is the latest drawn from them.
+   */
+  const chosen =
+    people?.find((one) => one.id === cast)?.id ??
+    (tidy(appearance) ? people?.find((one) => tidy(one.appearance) === tidy(appearance))?.id : "usual");
+  /**
+   * Whether there is anybody new to draw. Words that match a drawing already
+   * have one, and no words is the usual man; a name alone does not change him.
+   */
+  const undrawn = !chosen;
+  const inUse = people?.find((one) => one.id === chosen);
+  const called = character.trim() || DEFAULT_CHARACTER;
+  /** Put somebody from the list into the form. Null is the usual look. */
+  function pick(one: CastEntry | null) {
+    // A name that came with somebody else goes when they do; a name that was
+    // typed for a drawing without one stays.
+    const borrowed = (people ?? []).some((other) => other.name && other.name === character.trim());
+    const name = one?.name || (borrowed ? "" : character);
+    setCharacter(name);
+    setAppearance(one?.appearance ?? "");
+    setCast(one?.id ?? "");
+    setSeenError("");
+  }
+
+  async function drop(one: CastEntry) {
+    setSeenError("");
+    try {
+      await deleteCast(one.id);
+      if (chosen === one.id) pick(null);
+      setPeople(await getCast());
+    } catch (e) {
+      setSeenError((e as Error).message);
+    }
+  }
+
+  /** Whether it was saved, so the box stays open on what was typed if not. */
+  async function rename(one: CastEntry, name: string): Promise<boolean> {
+    setSeenError("");
+    try {
+      const saved = await renameCast(one.id, name);
+      setPeople((people ?? []).map((other) => (other.id === one.id ? saved : other)));
+      // The one in use takes the new name into the form, unless another was typed there.
+      if (chosen === one.id && (!character.trim() || character.trim() === one.name)) setCharacter(saved.name);
+      return true;
+    } catch (e) {
+      setSeenError((e as Error).message);
+      return false;
+    }
+  }
+
+  async function look(again = false) {
+    const asked = appearance;
+    setSeenError("");
+    setDrawing(true);
+    try {
+      const got = await previewCharacter({
+        character: character.trim() || undefined,
+        appearance: appearance.trim() || undefined,
+        cast: cast || undefined,
+        again,
+      });
+      // The list first, so the new one is in it by the time it is lit.
+      await getCast()
+        .then(setPeople)
+        .catch(() => {
+          const { id, name, appearance: words } = got;
+          if (id)
+            setPeople([
+              { id, name, appearance: words, created: Date.now() },
+              ...(people ?? []).filter((one) => one.id !== id),
+            ]);
+        });
+      // The words may have been changed while it was being drawn.
+      if (wordsNow.current === asked) setCast(got.id ?? "");
+    } catch (e) {
+      setSeenError((e as Error).message);
+    } finally {
+      setDrawing(false);
+    }
+  }
+
   async function write() {
     if (!idea.trim()) return;
     setError("");
@@ -594,6 +756,8 @@ export default function Cartoon() {
         seconds,
         language: spokenIn,
         character: character.trim() || undefined,
+        appearance: appearance.trim() || undefined,
+        cast: cast || undefined,
       });
       setTitle(got.title);
       setScript(got.script);
@@ -628,6 +792,8 @@ export default function Cartoon() {
           seconds,
           language: spokenIn,
           character: character.trim() || undefined,
+          appearance: appearance.trim() || undefined,
+          cast: cast || undefined,
         });
         next[at] = { ...next[at], title: got.title, script: got.script };
         setDrafts([...next]);
@@ -809,6 +975,8 @@ export default function Cartoon() {
       language: spokenIn,
       languages: langs,
       character: character.trim() || undefined,
+      appearance: appearance.trim() || undefined,
+      cast: cast || undefined,
       music,
       captions,
       captionsAt,
@@ -1128,28 +1296,138 @@ export default function Cartoon() {
             onChange={(e) => setIdea(e.target.value)}
           />
         )}
-        {/*
-          * Who it happens to, not what happens.
-          *
-          * Here rather than in a settings sheet because it has to be decided
-          * before the script is written: the script names him in its first
-          * sentence and the escalation is built around people doubting him.
-          */}
-        <label className="field">
-          <span>Main character</span>
-          <input
-            type="text"
-            value={character}
-            onChange={(e) => setCharacter(e.target.value)}
-            placeholder={DEFAULT_CHARACTER}
-          />
-        </label>
-        <p className="hint muted">
-          The same man in every film: a palm-leaf hat, a red krama round his neck and a blue buttoned
-          shirt, calm while everyone else doubts him. Only his name is set here — put both spellings as <code>{DEFAULT_CHARACTER}</code> and each language uses its own. Empty means{" "}
-          {DEFAULT_CHARACTER}.
-        </p>
         <div className="vd-row">
+          {/*
+            * Who it happens to. First of the three, because it has to be
+            * decided before the script is written: the script names them in
+            * its first sentence and is built around people doubting them.
+            */}
+          <Sheet
+            label="Character"
+            value={called}
+            detail={
+              drawing
+                ? "Drawing…"
+                : undrawn
+                  ? "New, not drawn yet"
+                  : chosen === "usual"
+                    ? "The usual look"
+                    : inUse?.appearance || "From your characters"
+            }
+            picture={people && chosen && !drawing ? castImage(chosen) : undefined}
+            note="Who the cartoon is about. Choose before you write the script, because the script uses the name."
+            hold={casting || big}
+          >
+            <div className="cast-set">
+              <label className="field">
+                <span>Main character</span>
+                <input
+                  type="text"
+                  value={character}
+                  onChange={(e) => setCharacter(e.target.value)}
+                  placeholder={DEFAULT_CHARACTER}
+                />
+              </label>
+              <p className="hint muted">
+                Put both spellings, like <code>{DEFAULT_CHARACTER}</code>, and each language uses its own. Empty
+                means {DEFAULT_CHARACTER}.
+              </p>
+              <label className="field">
+                <span>Appearance</span>
+                <textarea
+                  className="look"
+                  rows={Math.min(9, Math.max(2, Math.ceil(appearance.length / 90)))}
+                  maxLength={4000}
+                  value={appearance}
+                  onChange={(e) => {
+                    setAppearance(e.target.value);
+                    // Different words are a different character, not the picked one.
+                    setCast("");
+                  }}
+                  placeholder="A girl of ten with two black plaits, a yellow dress and red sandals"
+                />
+              </label>
+              <p className="hint muted">
+                {appearance.length >= 4000
+                  ? "That is the most it can read, 4,000 letters. Anything after that was left out."
+                  : appearance.trim()
+                  ? "Drawn from your words the first time, then kept: the same words give the same character in every cartoon. Change the words for a new design."
+                  : "Say the age, hair, clothes and colours. Empty means the usual look: a palm-leaf hat, a red krama round his neck and a blue buttoned shirt."}
+              </p>
+              {/*
+                * One frame, before an hour of them. It is the film's own drawing
+                * rather than a likeness: the engine keeps the design it shows here
+                * and the film is told to use it.
+                */}
+              <div className="cast">
+                <button className="btn ghost" onClick={() => look()} disabled={drawing || !undrawn}>
+                  {drawing ? "Drawing the character…" : "Preview character"}
+                </button>
+                {people && (
+                  <button
+                    className="btn ghost"
+                    aria-haspopup="dialog"
+                    disabled={drawing}
+                    onClick={() => {
+                      setSeenError("");
+                      setCasting(true);
+                    }}
+                  >
+                    Show characters <span className="count">{people.length + 1}</span>
+                  </button>
+                )}
+                {!drawing && chosen === "usual" && (
+                  <span className="hint muted">Fill in Appearance to draw a new character.</span>
+                )}
+                {!drawing && undrawn && (
+                  <span className="hint muted">Press Preview character to see this one.</span>
+                )}
+                {seenError && !casting && <div className="alert">{seenError}</div>}
+                {/*
+                  * Never the last picture while the next is on its way: faded, it was
+                  * taken for the new character drawn in black and white.
+                  */}
+                {drawing && (
+                  <div className="cast-card" aria-busy="true">
+                    <div className="cast-wait" />
+                    <div className="cast-side" role="status">
+                      <strong>{called}</strong>
+                      <p className="hint muted">Drawing the character. A new one takes about a minute.</p>
+                    </div>
+                  </div>
+                )}
+                {!drawing && chosen && people && (
+                  <div className="cast-card">
+                    <button type="button" className="cast-look" title="See full screen" onClick={() => setBig(true)}>
+                      <img src={castImage(chosen)} alt={`${called}, drawn as in the cartoon. See full screen`} />
+                      <span>
+                        <FullIcon />
+                      </span>
+                    </button>
+                    <div className="cast-side">
+                      <strong>{called}</strong>
+                      <p className="hint muted">
+                        {chosen === "usual"
+                          ? "The usual look. Every cartoon uses it when Appearance is empty."
+                          : inUse?.appearance
+                            ? "Your next cartoon will use this character."
+                            : "Your next cartoon will use this character. Its description was not saved, so Appearance is empty."}
+                      </p>
+                      {inUse?.appearance && (
+                        <button
+                          className="btn ghost tiny"
+                          onClick={() => look(true)}
+                          title="Design another from the same words. This one stays in your list."
+                        >
+                          Draw a different one
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </Sheet>
           <Sheet
             label="Length"
             value={`${seconds} seconds`}
@@ -1267,6 +1545,23 @@ export default function Cartoon() {
           </Sheet>
           <VoiceRow />
         </div>
+        {/* Over the character's settings, and outside them so each closes by itself. */}
+        {casting && people && (
+          <CastDialog
+            people={people}
+            chosen={chosen}
+            usual={DEFAULT_CHARACTER}
+            error={seenError}
+            onPick={(one) => {
+              pick(one);
+              setCasting(false);
+            }}
+            onDelete={drop}
+            onRename={rename}
+            onClose={closeCast}
+          />
+        )}
+        {big && chosen && <CastFull image={castImage(chosen)} name={called} onClose={closeBig} />}
       </Block>
 
       <Block
@@ -1634,7 +1929,7 @@ export default function Cartoon() {
             {items.map((item) => (
               <div key={item.id} className={made?.id === item.id ? "take active" : "take"}>
                 <button
-                  className="take-main"
+                  className={item.spent ? "take-main costed" : "take-main"}
                   onClick={() => {
                     setMade(item);
                     setShown("");
@@ -1651,11 +1946,11 @@ export default function Cartoon() {
                       : item.language
                         ? ` · ${item.language}`
                         : ""}
-                    {/* What it cost, for comparing one film against another:
-                        a 90s film against a 25s one, a busy world against a
-                        plain one. That comparison is the point of keeping it. */}
-                    {item.spent && ` · ${costSaid(item.spent)}`}
                   </span>
+                  {/* What it cost, for comparing one film against another: a
+                      90s film against a 25s one, a busy world against a plain
+                      one. Down one edge, so the rings compare at a glance. */}
+                  {item.spent && <CostGauge spent={item.spent} />}
                 </button>
                 <button
                   className="btn ghost tiny"

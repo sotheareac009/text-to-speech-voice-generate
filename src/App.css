@@ -747,6 +747,163 @@ textarea::placeholder { color: var(--muted); }
 .switch input:checked { background: var(--fill); border-color: var(--fill); }
 .switch input:checked::after { transform: translateX(16px); background: #fff; }
 
+/* The main character, one frame, to look at before a film is made. */
+.cast { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0 18px; }
+.cast > .hint { margin: 0; }
+.cast > .alert, .cast-card { flex: 1 1 100%; }
+.cast-card {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--wash) 5%, var(--surface));
+}
+.cast-look { position: relative; flex: none; padding: 0; border: 0; border-radius: var(--r-md); background: none; cursor: zoom-in; }
+.cast-look img { display: block; }
+.cast-look > span {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+  box-shadow: var(--shadow-1);
+}
+.cast-look:hover > span { color: var(--accent-text); }
+.cast-look img {
+  width: 190px;
+  aspect-ratio: 18 / 25;
+  flex: none;
+  border-radius: var(--r-md);
+}
+.cast-set { padding: 12px 2px 2px; }
+.cast-set .cast { margin-bottom: 2px; }
+/* Room for the whole of it, picture included, on an ordinary window. */
+.vd-box:has(.cast-set) { width: min(620px, 100%); max-height: min(820px, 92vh); }
+/* Where the picture will be, while it is being drawn. */
+.cast-wait { width: 190px; aspect-ratio: 18 / 25; flex: none; border-radius: var(--r-md); background: color-mix(in srgb, var(--wash) 22%, var(--surface-2)); animation: pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .cast-wait { animation: none; } }
+.cast-side { display: grid; justify-items: start; gap: 6px; min-width: 0; }
+.cast-side > strong { font-size: 1.05rem; font-weight: 650; overflow-wrap: anywhere; }
+.cast-side > .hint { margin: 0; }
+.cast-side > .btn { margin-top: 6px; }
+@media (max-width: 560px) { .cast-card { flex-direction: column; align-items: flex-start; } }
+.cast-set .cast-card { flex-direction: row; align-items: center; gap: 16px; }
+.cast-set .cast-look img, .cast-set .cast-wait { width: 136px; }
+
+/* Everybody drawn so far, to pick from. */
+.vd-box.cast-box { width: min(940px, 100%); max-height: min(860px, 92vh); }
+.cast-grid {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-content: start;
+  gap: 14px;
+  overflow-y: auto;
+  /* Room for the ring, which a scrolling box would cut off. */
+  padding: 4px;
+  margin: 12px -4px 0;
+}
+@media (max-width: 760px) { .cast-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* As tall as a tile: the picture, then its two lines. */
+.cast-blank::before { content: ""; display: block; aspect-ratio: 18 / 25; margin-bottom: 48.2px; }
+.cast-foot { align-items: center; flex-wrap: wrap; gap: 10px; }
+.cast-pages { display: flex; align-items: center; gap: 12px; margin-right: auto; font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cast-tile { position: relative; margin: 0; min-width: 0; }
+.cast-pick {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  align-content: start;
+  gap: 2px;
+  padding: 0 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color var(--fast), box-shadow var(--fast);
+}
+.cast-pick:hover:not(:disabled) { border-color: var(--accent-line); }
+.cast-pick:disabled { cursor: default; opacity: 0.6; }
+.cast-pick img { display: block; width: 100%; aspect-ratio: 18 / 25; object-fit: cover; margin-bottom: 7px; background: var(--surface-2); }
+.cast-pick strong, .cast-pick small { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cast-pick strong { font-size: 0.82rem; font-weight: 600; }
+.cast-pick small { font-size: 0.72rem; color: var(--muted); }
+.cast-tile.active .cast-pick { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.cast-tile .take-drop {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.cast-tile .take-drop:hover { background: var(--bad-soft); }
+.cast-tile .cast-zoom { left: 7px; right: auto; display: grid; place-items: center; padding: 0; }
+.cast-tile .cast-zoom:hover { color: var(--accent-text); background: var(--surface); }
+/* Beside the name it changes, on the tile's own ground. */
+.cast-tile .cast-edit { top: auto; bottom: 12px; display: grid; place-items: center; padding: 0; background: transparent; box-shadow: none; }
+.cast-tile .cast-edit:hover { color: var(--accent-text); background: var(--accent-soft); }
+.cast-tile:has(.cast-edit) .cast-pick strong, .cast-tile:has(.cast-edit) .cast-pick small { padding-right: 38px; }
+.cast-sure input { width: 100%; min-width: 0; padding: 7px 9px; font-size: 0.84rem; }
+/* One character over everything, the list included. */
+.cast-full {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  justify-items: center;
+  gap: 12px;
+  padding: 20px;
+  background: rgba(8, 10, 15, 0.9);
+  cursor: zoom-out;
+  animation: pick-fade 0.14s ease-out;
+}
+.cast-full img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.cast-full strong { color: #fff; font-size: 1.05rem; font-weight: 620; overflow-wrap: anywhere; text-align: center; }
+.cast-full-x {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 1rem;
+  cursor: pointer;
+}
+.cast-full-x:hover { background: rgba(255, 255, 255, 0.28); }
+@media (prefers-reduced-motion: reduce) { .cast-full { animation: none; } }
+.cast-sure {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: stretch;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--surface) 93%, transparent);
+  text-align: center;
+}
+.cast-sure .btn { justify-content: center; text-align: center; }
+.cast-sure strong { font-size: 0.84rem; margin-bottom: 4px; }
+
 /* Several switches: one under another, never run together on a line. */
 .switches { display: grid; justify-items: start; gap: 10px; margin-top: 12px; }
 
@@ -1077,6 +1234,33 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   text-align: left;
   cursor: pointer;
 }
+/* A row that knows what it cost: the gauge takes the right-hand edge, in a
+   column of fixed width so every ring sits under the one above. */
+.take-main.costed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px;
+  column-gap: 16px;
+  align-content: center;
+}
+.costed > .cost { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.costed > .take-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 720px) {
+  .take-main.costed { grid-template-columns: minmax(0, 1fr); row-gap: 5px; }
+  .costed > .cost { grid-column: 1; grid-row: auto; justify-self: start; }
+}
+
+.cost { --level: var(--muted); display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+.cost.light { --level: var(--ok); }
+.cost.medium { --level: var(--warn); }
+.cost.heavy { --level: var(--bad); }
+.cost svg { flex: none; transform: rotate(-90deg); }
+.cost circle { fill: none; stroke-width: 5; }
+.cost-track { stroke: var(--surface-3); }
+.cost-fill { stroke: var(--level); }
+.cost-text { display: grid; gap: 1px; font-size: 0.74rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cost-text strong { font-size: 0.84rem; font-weight: 650; color: var(--fg); }
+.cost-text i { font-style: normal; font-weight: 450; color: var(--fg-soft); }
+
 /* One line only: the script is for recognising the take, not for reading. */
 .take-text {
   font-size: 0.85rem;
@@ -2736,6 +2920,9 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* With a picture: down the left side, the three lines beside it. */
+.vd-sum.pictured { grid-template-columns: 40px minmax(0, 1fr); column-gap: 12px; }
+.vd-sum > img { grid-row: 1 / span 3; align-self: center; width: 40px; height: 52px; object-fit: cover; border-radius: var(--r-sm); }
 /* A group that is switched off. Still readable, still opens — being off is
    a setting, and the tile is where you turn it back on. */
 .vd-sum.off > strong { color: var(--muted); font-weight: 500; }

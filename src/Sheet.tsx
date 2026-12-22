@@ -28,15 +28,19 @@ export interface SheetProps {
   note?: string;
   /** Nothing in here applies — the tile is dimmed and will not open. */
   off?: boolean;
+  /** A small picture of the setting, for one that is easier seen than said. */
+  picture?: string;
+  /** Something else is open over the dialog, and Escape is for that. */
+  hold?: boolean;
   children: ReactNode;
 }
 
-export function Sheet({ label, value, detail, note, off, children }: SheetProps) {
+export function Sheet({ label, value, detail, note, off, picture, hold, children }: SheetProps) {
   const [open, setOpen] = useState(false);
 
   // Escape closes it from anywhere, including from inside a field.
   useEffect(() => {
-    if (!open) return;
+    if (!open || hold) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -45,15 +49,16 @@ export function Sheet({ label, value, detail, note, off, children }: SheetProps)
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
-  }, [open]);
+  }, [open, hold]);
 
   return (
     <>
       <button
         type="button"
-        className={off ? "vd-sum off" : "vd-sum"}
+        className={`vd-sum${off ? " off" : ""}${picture ? " pictured" : ""}`}
         onClick={() => setOpen(true)}
       >
+        {picture ? <img src={picture} alt="" /> : null}
         <span>{label}</span>
         <strong>{value}</strong>
         {detail ? <em>{detail}</em> : null}
