@@ -31,6 +31,10 @@ export interface Choice {
   variant?: string;
   /** Shown on the right of the row: a target loudness, a pace, a length. */
   note?: string;
+  /** The voice it is, for one that can be listened to first. */
+  hear?: string;
+  /** Made by the person using the app, so it can be renamed and deleted. */
+  mine?: boolean;
 }
 
 /** The groups, in the order the choices first mention them. */

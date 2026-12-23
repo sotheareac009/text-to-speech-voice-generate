@@ -53,11 +53,14 @@ from consistency import (
     voice_print,
 )
 from khmer_normalize import split_scripts
+from khmer_repeat import LINK, for_model
 from mastering import loudness_lufs
+from repeat_tune import tune_repeats
 from rhythm import (
     MIN_SYLLABLES,
     RATE_LIMIT,
     RATE_SUSPECT,
+    close_links,
     even_the_rate,
     measure_rate,
     missing_words,
@@ -729,7 +732,7 @@ def generate_long(
 
     def render(chunk: str) -> np.ndarray:
         kwargs = dict(
-            text=f"{control}{chunk}" if control else chunk,
+            text=f"{control}{for_model(chunk)}" if control else for_model(chunk),
             cfg_value=cfg_value,
             inference_timesteps=inference_timesteps,
         )
@@ -741,7 +744,10 @@ def generate_long(
             if voice["prompt"] and not control:
                 kwargs["prompt_wav_path"] = voice["ref"]
                 kwargs["prompt_text"] = voice["prompt"]
-        return np.asarray(model.generate(**kwargs), dtype="float32")
+        audio = np.asarray(model.generate(**kwargs), dtype="float32")
+        # Here rather than after the passes below, so that every re-roll they
+        # ask for is put right as well.
+        return close_links(audio, chunk, sample_rate, LINK) if LINK in chunk else audio
 
     pieces: list[np.ndarray] = []
     for index, chunk in enumerate(chunks):
@@ -841,6 +847,13 @@ def generate_long(
         and beats >= MIN_SYLLABLES
     ):
         hold.rate = rate
+
+    # After every pass that compares one chunk with another: the second copy of a
+    # ៗ is meant to stand out, and must not be heard as the voice drifting.
+    pieces = [
+        tune_repeats(piece, chunk, sample_rate, LINK) if LINK in chunk else piece
+        for piece, chunk in zip(pieces, chunks)
+    ]
 
     # One deliberate tempo for the whole read, and the last thing done to the
     # speech. On the pieces rather than the finished read, because stretching

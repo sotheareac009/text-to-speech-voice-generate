@@ -103,6 +103,7 @@ from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 
 import saved_voices  # noqa: E402
 from denoise import clean_sample  # noqa: E402
+import demos  # noqa: E402
 from khmer_repeat import repeat_status  # noqa: E402
 from pronounce import lexicon_status, speakable  # noqa: E402
 from longform import (  # noqa: E402
@@ -117,12 +118,21 @@ from longform import (  # noqa: E402
 from mastering import CLEANUP_DEFAULT, loudness_lufs, master, true_peak_db  # noqa: E402
 from share import EXPORT_SUFFIXES, TARGETS, export  # noqa: E402
 from styles import build_direction, plain_direction, tuner_catalog  # noqa: E402
-from voices import BUILTIN_VOICES, SEED_TEXT, designed_voice, voice_catalog  # noqa: E402
+from voices import (  # noqa: E402
+    BUILTIN_VOICES,
+    DESIGN_TAKES,
+    KIND_RANGES,
+    SEED_TEXT,
+    design_take,
+    designed_voice,
+    tidy_description,
+    voice_catalog,
+)
 
 #: What this build of the engine supports. Named rather than numbered: the app
 #: asks "can you read a script?", which is answerable, instead of comparing
 #: version numbers and guessing what a difference implies.
-FEATURES = ["long", "script", "join", "check", "hold", "film", "repeat"]
+FEATURES = ["long", "script", "join", "check", "hold", "film", "repeat", "design", "demo"]
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("VOICE_PORT", "8008"))
@@ -138,6 +148,9 @@ VOICES_DIR.mkdir(parents=True, exist_ok=True)
 # handed back as bytes: the webview's media player needs a real URL it can make
 # byte-range requests against, and the app saves a copy straight from the file.
 OUT_DIR = DATA_DIR / "out"
+DEMOS_DIR = DATA_DIR / "demos"
+#: One demo is made at a time, so pressing play twice does not make it twice.
+_demo_lock = threading.Lock()
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 KEEP_RESULTS = 20               # older clips are pruned after each generation
 #: Clips at least this big are never pruned. Half a minute of speech took the
@@ -431,6 +444,61 @@ async def register_voice(
     return JSONResponse({"voice_id": voice_id, "cleanup": report, "name": saved.name})
 
 
+@app.post("/voices/design")
+def design_voice(describe: str = Form(...), kind: str = Form("")) -> JSONResponse:
+    """Make a new voice from words, as a clip to listen to.
+
+    Nothing is saved: a voice nobody keeps is only a clip, and goes the way of
+    every other clip. To keep one, send it to `/voices` with the `text` given
+    here as its transcript.
+
+    The model is let go between takes, so that a film being narrated meanwhile
+    waits for one take rather than for all of them.
+    """
+    if _status != "ready" or _model is None:
+        raise HTTPException(status_code=503, detail=f"Engine not ready ({_status}). {_error_detail}")
+    describe = tidy_description(describe)
+    if not describe:
+        raise HTTPException(status_code=400, detail="Say how the voice should sound.")
+    if kind not in KIND_RANGES:
+        raise HTTPException(status_code=400, detail=f"kind is one of {', '.join(KIND_RANGES)}.")
+
+    started = time.perf_counter()
+    best = None
+    for take in range(DESIGN_TAKES):
+        if not _speak_lock.acquire(timeout=_SPEAK_WAIT):
+            if best is not None:
+                break
+            raise HTTPException(status_code=503, detail="The voice engine is busy with another read.")
+        try:
+            made = design_take(_model, describe, KIND_RANGES[kind])
+        except Exception as exc:  # noqa: BLE001
+            print("[engine] voice design failed:\n" + traceback.format_exc(), flush=True)
+            raise HTTPException(status_code=500, detail=f"The voice could not be made: {exc}")
+        finally:
+            _speak_lock.release()
+        print(f"[engine] new voice, take {take + 1}: {made[2] if made else 'empty'}", flush=True)
+        if made and (best is None or made[1] > best[1]):
+            best = made
+        # The first that sounds like who was asked for will do.
+        if best is not None and best[1][0]:
+            break
+    if best is None:
+        raise HTTPException(status_code=500, detail="Every try came out silent. Try again.")
+
+    rate = _model.tts_model.sample_rate
+    audio_id = uuid.uuid4().hex
+    sf.write(OUT_DIR / f"{audio_id}.wav", best[0], rate, format="WAV", subtype="PCM_16")
+    _prune_results()
+    return JSONResponse({
+        "id": audio_id,
+        "url": f"/audio/{audio_id}.wav",
+        "text": SEED_TEXT,
+        "duration": round(len(best[0]) / float(rate), 2),
+        "render_seconds": round(time.perf_counter() - started, 1),
+    })
+
+
 @app.patch("/voices/{voice_id}")
 def rename_voice(voice_id: str, name: str = Form(...)) -> JSONResponse:
     if not saved_voices.rename(DATA_DIR, voice_id, name):
@@ -445,7 +513,30 @@ def forget_voice(voice_id: str) -> JSONResponse:
         raise HTTPException(status_code=404, detail="No such saved voice.")
     _voice_paths.pop(voice_id, None)
     _voice_prompts.pop(voice_id, None)
+    demos.forget(DEMOS_DIR, voice_id)
     return JSONResponse({"ok": True})
+
+
+@app.get("/voices/{voice_id}/demo")
+def voice_demo(voice_id: str) -> FileResponse:
+    """A short story from this voice, made the first time and kept."""
+    if _status != "ready" or _model is None:
+        raise HTTPException(status_code=503, detail="The voice engine is still loading. Try again in a moment.")
+    reference, _ = _voice_reference(voice_id)
+    path = demos.file_for(DEMOS_DIR, voice_id, reference)
+    # One already made plays at once, even while another voice's is being made.
+    if not path.exists():
+        with _demo_lock:
+            # Made by whoever was in front, perhaps.
+            if not path.exists():
+                for text in (demos.TEXT, f"{demos.TEXT} {demos.MORE}"):
+                    made = json.loads(synthesize(text=text, voice=voice_id, film="", **demos.READ).body)
+                    if made["duration"] >= demos.LEAST:
+                        break
+                DEMOS_DIR.mkdir(parents=True, exist_ok=True)
+                os.replace(OUT_DIR / f"{made['id']}.wav", path)
+                demos.forget(DEMOS_DIR, voice_id, keep=path)
+    return FileResponse(path, media_type="audio/wav")
 
 
 def _finite(value, digits: int = 2) -> float | None:

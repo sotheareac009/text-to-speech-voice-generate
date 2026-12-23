@@ -43,6 +43,10 @@ side does not — scores **31 of 35** at the same job. It under-joins
 over-joins ``មនុស្សម្នាក់ៗ`` and ``អ្នកណាៗ``, where only the last word repeats.
 All three are listed here, and a listed word beats any guess.
 
+Only the sign asks for this. A word typed twice (មួយមួយ, មួយ មួយ) is left
+exactly as it was typed and read as any other two words: the writer has both
+ways of putting it, and they are said differently.
+
 Your own words live outside the repo, next to the takes, so they survive an
 update:
 
@@ -62,12 +66,12 @@ from pathlib import Path
 #: The sign itself.
 SIGN = "ៗ"
 
-#: What goes between the two copies. A plain space, which is a word break in
-#: Khmer and is what the model was trained on; U+200B would be the stricter
-#: choice (`pronounce.py` uses it to mark a boundary *inside* a word) but the
-#: job here is to be certain the word is said twice, and a space is the signal
-#: the model cannot miss.
-JOIN = " "
+#: What goes between the two copies: a space of its own kind, which says "this
+#: was a ៗ" to everything downstream. The model is never shown it — `for_model`
+#: turns it into a plain space at the last moment — but `longform.py` uses it
+#: to say the pair the way a person does, and never to cut a line inside it.
+#: The shorts side writes ៗ out with this same character (`khmerStyle.ts`).
+LINK = "\u2006"
 
 ZWSP = "​"
 COENG = "្"
@@ -287,6 +291,11 @@ def base_for(before: str) -> tuple[str, str]:
 _RUN = re.compile(f"[ \t {ZWSP}]*{SIGN}(?:[ \t {ZWSP}]*{SIGN})*")
 
 
+def for_model(text: str) -> str:
+    """The text as the model is given it."""
+    return text.replace(LINK, " ")
+
+
 def expand_repeats(text: str) -> str:
     """Write out every ៗ in `text`. Safe to run more than once.
 
@@ -319,7 +328,7 @@ def expand_repeats(text: str) -> str:
                     f"else, add that word to {USER_FILE}",
                     flush=True,
                 )
-        return JOIN + base
+        return LINK + base
 
     return _RUN.sub(repl, text)
 
@@ -379,5 +388,20 @@ if __name__ == "__main__":
         "ៗ",                      # nothing to repeat
         "ល្អៗៗ",                   # written twice
     ]:
-        print(f"IN : {one}\nOUT: {expand_repeats(one)}\n")
+        print(f"IN : {one}\nOUT: {expand_repeats(one).replace(LINK, '~')}\n")
+
+    # ~ is the link. A word typed twice is not a ៗ and is left alone.
+    typed = [
+        ("មួយៗ", "មួយ~មួយ"), ("ដើរយឺតៗទៅ", "ដើរយឺត~យឺតទៅ"),
+        ("មួយមួយ", "មួយមួយ"), ("មួយ មួយ", "មួយ មួយ"), ("យឺតយឺត", "យឺតយឺត"),
+        ("នានា", "នានា"),
+    ]
+    wrong = 0
+    for written, want in typed:
+        got = expand_repeats(written)
+        good = got.replace(LINK, "~") == want and expand_repeats(got) == got
+        wrong += not good
+        print(f"{'ok   ' if good else 'WRONG'} {written}  →  {got.replace(LINK, '~')}")
+    print(f"\nas typed: {len(typed) - wrong}/{len(typed)}\n")
     print("in force:", repeat_status())
+    sys.exit(1 if wrong or right < len(cases) else 0)

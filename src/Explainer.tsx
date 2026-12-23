@@ -14,16 +14,18 @@
  * who does not know that will think it has hung.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { offered } from "./languages.ts";
+import { Pager } from "./Pager";
+import { PAGE_ROWS, useEnginePages } from "./usePaged";
 import { Block } from "./Block";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
 import { DEFAULT_THEME, LessonColours, paletteName, type LessonTheme } from "./LessonColours";
 import { Sheet } from "./Sheet";
 import {
   cancelJob,
-  eventsUrl,
   explainerPath,
   explainerUrl,
   getExplainers,
@@ -36,8 +38,13 @@ import {
   type ExplainerStyle,
   type NarrationLine,
 } from "./shortsApi";
+import { StepLog } from "./StepLog";
+import { begin, follow } from "./jobs.ts";
 
-const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese"];
+/** Until the engine has said what it can draw. */
+const NO_STYLES: ExplainerStyle[] = [];
+
+const LANGUAGES = ["Khmer", "English", "Vietnamese"];
 
 /**
  * The pace dial, the same numbers the engine reads — see
@@ -102,7 +109,6 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
 }
 
 export default function Explainer() {
-  const [styles, setStyles] = useState<ExplainerStyle[]>([]);
   /*
    * The app's one voice setting.
    *
@@ -111,7 +117,8 @@ export default function Explainer() {
    * length multiplier, which is why the voice's own pace comes in renamed.
    */
   const { voice, read, energy, master, pace: voicePace } = useVoiceSettings();
-  const [language, setLanguage] = useKept("language", "Khmer");
+  const [keptLanguage, setLanguage] = useKept("language", "Khmer");
+  const [language] = offered([keptLanguage], LANGUAGES);
   const [voicing, setVoicing] = useState(false);
   const [script, setScript] = useState<NarrationLine[] | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -120,7 +127,11 @@ export default function Explainer() {
   const [voiceOn, setVoiceOn] = useKept("voiceOn", true);
   const [captions, setCaptions] = useKept("captions", true);
   const [highlight, setHighlight] = useKept("highlight", "#FCE401");
-  const [items, setItems] = useState<ExplainerItem[]>([]);
+  /** One page of what was made here; the engine holds the rest. */
+  const itemPage = useEnginePages((page) => getExplainers(page, PAGE_ROWS));
+  const items = itemPage.got?.items ?? [];
+  const styles = itemPage.got?.styles ?? NO_STYLES;
+  const refresh = itemPage.refresh;
   const [error, setError] = useState("");
 
   const [idea, setIdea] = useKept("idea", "");
@@ -130,7 +141,8 @@ export default function Explainer() {
   const [brand, setBrand] = useKept("brand", "");
   const [url, setUrl] = useKept("url", "");
   const [notes, setNotes] = useKept("notes", "");
-  const [textLanguage, setTextLanguage] = useKept("textLanguage", "Khmer");
+  const [keptTextLanguage, setTextLanguage] = useKept("textLanguage", "Khmer");
+  const [textLanguage] = offered([keptTextLanguage], LANGUAGES);
   const [quality, setQuality] = useKept<"draft" | "final">("quality", "draft");
   const [seconds, setSeconds] = useKept("seconds", 0);
   const [pace, setPace] = useKept<number | string>("pace", 1);
@@ -146,6 +158,8 @@ export default function Explainer() {
   const [began, setBegan] = useState(0);
   const [now, setNow] = useState(0);
   const logRef = useRef<HTMLPreElement>(null);
+  /** The film whose words are on the page. */
+  const wordsOf = useRef<ExplainerItem | null>(null);
   /**
    * The video this job finished, if it got that far.
    *
@@ -156,15 +170,6 @@ export default function Explainer() {
    * would otherwise have to read.
    */
   const filmRef = useRef("");
-
-  const refresh = useCallback(() => {
-    getExplainers()
-      .then((data) => {
-        setStyles(data.styles);
-        setItems(data.items);
-      })
-      .catch(() => undefined);
-  }, []);
 
   useEffect(() => {
     refresh();
@@ -214,6 +219,7 @@ export default function Explainer() {
     if (!idea.trim() || thinking) return;
     setError("");
     setThinking(true);
+    const work = begin("explainer", "The brief", true);
     try {
       const made = await suggestBrief(idea.trim(), format);
       if (styles.some((s) => s.key === made.style)) setStyle(made.style);
@@ -222,7 +228,9 @@ export default function Explainer() {
       setBrand(made.brand);
       setNotes(made.notes);
       setWhy(made.why || "");
+      work.done();
     } catch (e) {
+      work.failed(e instanceof Error ? e.message : String(e));
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setThinking(false);
@@ -270,14 +278,14 @@ export default function Explainer() {
           : undefined,
       });
       setJob(jobId);
-      const source = new EventSource(eventsUrl(jobId));
+      const source = follow(jobId, "explainer", "Your explainer");
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
         // The engine says "Done: <file>.mp4" when the picture is finished,
         // which is before the voice is laid over it.
         const done = /^Done:\s*(\S+\.mp4)/.exec(data.line.trim());
         if (done) filmRef.current = done[1];
-        setLines((prev) => [...prev.slice(-400), data.line]);
+        setLines((prev) => [...prev.slice(-4000), data.line]);
         setProgress(data.progress);
       });
       source.addEventListener("done", (e) => {
@@ -351,14 +359,14 @@ export default function Explainer() {
         lines: how.lines,
       });
       setJob(jobId);
-      const source = new EventSource(eventsUrl(jobId));
+      const source = follow(jobId, "explainer", "The voiceover");
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
         // The engine says "Done: <file>.mp4" when the picture is finished,
         // which is before the voice is laid over it.
         const done = /^Done:\s*(\S+\.mp4)/.exec(data.line.trim());
         if (done) filmRef.current = done[1];
-        setLines((prev) => [...prev.slice(-400), data.line]);
+        setLines((prev) => [...prev.slice(-4000), data.line]);
         setProgress(data.progress);
       });
       source.addEventListener("done", (e) => {
@@ -391,8 +399,12 @@ export default function Explainer() {
   useEffect(() => {
     if (!made) {
       setScript(null);
+      wordsOf.current = null;
       return;
     }
+    // Coming back to this page runs this again, and asking again would put
+    // the saved words over any that have been changed since.
+    if (wordsOf.current === made) return;
     let live = true;
     // Whether this film is a voiced copy is not the question — whether it has
     // words is. Asking for them works for films made before anything recorded
@@ -400,6 +412,7 @@ export default function Explainer() {
     getNarration(made.id)
       .then((got) => {
         if (live) {
+          wordsOf.current = made;
           setScript(got.lines.length ? got.lines : null);
           setDirty(false);
         }
@@ -498,14 +511,14 @@ export default function Explainer() {
     try {
       const { jobId } = await startRetime(item.id, speed);
       setJob(jobId);
-      const source = new EventSource(eventsUrl(jobId));
+      const source = follow(jobId, "explainer", "The new speed");
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
         // The engine says "Done: <file>.mp4" when the picture is finished,
         // which is before the voice is laid over it.
         const done = /^Done:\s*(\S+\.mp4)/.exec(data.line.trim());
         if (done) filmRef.current = done[1];
-        setLines((prev) => [...prev.slice(-400), data.line]);
+        setLines((prev) => [...prev.slice(-4000), data.line]);
         setProgress(data.progress);
       });
       source.addEventListener("done", (e) => {
@@ -686,7 +699,7 @@ export default function Explainer() {
           <div className="set-ctl">
             <span className="select-wrap">
               <select value={textLanguage} onChange={(e) => setTextLanguage(e.target.value)}>
-                {["Khmer", "English", "Thai", "Vietnamese"].map((l) => (
+                {LANGUAGES.map((l) => (
                   <option key={l}>{l}</option>
                 ))}
               </select>
@@ -958,9 +971,7 @@ export default function Explainer() {
         </div>
 
         {lines.length > 0 && (
-          <pre className="setup-log" ref={logRef}>
-            {lines.join("\n")}
-          </pre>
+          <StepLog lines={lines} running={running || voicing} boxRef={logRef} />
         )}
 
         {made && !running && (
@@ -1080,6 +1091,7 @@ export default function Explainer() {
               </div>
             ))}
           </div>
+          <Pager {...itemPage.turn} of="explainers" />
         </Block>
       )}
     </>

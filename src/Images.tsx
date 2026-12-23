@@ -11,14 +11,16 @@
  * from, so a picture that came out well can be drawn again or varied.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { Pager } from "./Pager";
+import { PAGE_TILES, useEnginePages } from "./usePaged";
 import { Block } from "./Block";
 import { Preview } from "./Preview";
+import { follow } from "./jobs.ts";
 import {
   deletePicture,
-  eventsUrl,
   getPictures,
   picturePath,
   pictureUrl,
@@ -26,7 +28,6 @@ import {
   startPoster,
   uploadImage,
   type Picture,
-  type PictureDesk,
 } from "./shortsApi";
 
 /**
@@ -50,7 +51,18 @@ const LOOKS = [
 ];
 
 export default function Images() {
-  const [desk, setDesk] = useState<PictureDesk | null>(null);
+  /** The sizes and the model, and one page of what has been drawn. */
+  const galleryPage = useEnginePages(
+    async (page) => {
+      const got = await getPictures(page, PAGE_TILES);
+      setOffline("");
+      return got;
+    },
+    () => setOffline("not running"),
+  );
+  const desk = galleryPage.got;
+  const gallery = desk?.items ?? [];
+  const load = galleryPage.refresh;
   const [offline, setOffline] = useState("");
   const [error, setError] = useState("");
 
@@ -118,16 +130,6 @@ export default function Images() {
   const [picture, setPicture] = useState<Picture | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
 
-  const load = useCallback(async () => {
-    try {
-      setDesk(await getPictures());
-      setOffline("");
-    } catch {
-      setDesk(null);
-      setOffline("not running");
-    }
-  }, []);
-
   useEffect(() => {
     load();
   }, [load]);
@@ -151,7 +153,6 @@ export default function Images() {
   }
 
   const sizes = desk?.sizes ?? [];
-  const gallery = desk?.items ?? [];
   const ready = desk?.ready ?? false;
 
   function draw(again?: Picture) {
@@ -185,7 +186,7 @@ export default function Images() {
   /** Follow a job to its end, whichever kind it is. */
   function listen(jobId: string) {
     {
-        const stream = new EventSource(eventsUrl(jobId));
+        const stream = follow(jobId, "images", "Your picture");
         stream.addEventListener("log", (e) => {
           const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
           setStatus(data.line.replace(/^\[[^\]]+\]\s*/, ""));
@@ -736,6 +737,7 @@ export default function Images() {
               </figure>
             ))}
           </div>
+          <Pager {...galleryPage.turn} of="pictures" />
         </Block>
       )}
     </>

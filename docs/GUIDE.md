@@ -156,13 +156,21 @@ The button beside the theme button opens the voice settings. They are shared by 
 
 **Batch** does the same for a list of ideas. If you choose two languages, you get two videos for each idea, each with its own script, voice and captions.
 
+You can press **Pause** while either one is working. It finishes the line or script it is on, then stops. Press **Resume** at the top of the page to carry on later, even after a restart. The scripts, pictures, spoken lines and finished videos are kept.
+
 ### Cartoon
 
 1. Choose **One cartoon** or **Several at once**.
-2. Enter your idea. Under **Character**, keep Pu Mao or use your own:
-   - **Preview character** draws a new one from the name and appearance you enter.
-   - **Show characters** lists the ones you already have. You can choose, rename or delete them there.
-3. Choose the length (15 to 90 seconds), the languages, the captions and the music level.
+2. Enter your idea. Under **Story formula**, choose how the script is written:
+   - **Main character** is about your own character, who is doubted and then proved right.
+   - **Raw skill** makes new people for each story. The **Character** setting is hidden.
+   - **Test** is like Main character, but the people talk in the story. Under **Character**, choose which of your characters plays each one, and their voice. You can also click a character in the list below and choose who they play. The character and voice lists have a search box. Press the play button beside a voice, in any voice list, to hear it before you choose. A demo is 12 seconds or longer. The first time takes up to a minute while it is made. The narrator can have a different voice here, and your main **Voice** setting stays the same.
+   - **Create formula** makes your own. To have AI write it, type your idea, choose how it should feel (funny, sad and so on) and press **Write it for me**. It fills in the story, the people and their voices for you to change. You can also add up to four pictures of your characters: AI reads each face and mood, puts them in the story, and makes each one a new voice to listen to under **People and voices**. To write it yourself, start with the **Story**: give it a name, then click ready-made blocks or write your own steps, and drag the steps into order. Then **People and voices**: add up to six people besides the main character and choose a voice for each. It joins the list, and the pencil beside it opens it again to change, and the bin deletes it. One that an unfinished cartoon still uses cannot be deleted until that cartoon is finished or thrown away. The person in the first picture becomes the main character; without a picture, AI makes one up to suit the idea. To choose your own, type their name and how they look under **People and voices**; leave the name empty to use the character chosen under **Character**.
+
+   With any formula except **Raw skill**, keep Pu Mao under **Character** or use your own:
+   - **Create character** opens a window where you enter a name and appearance. You can also choose or paste a picture, and AI draws that person as a cartoon character and fills in the appearance for you to change. The drawing appears there, and your next cartoon uses it.
+   - The characters you already have are listed below the button. Click one to use it (with **Test** or your own formula, you then choose who they play). You can also rename or delete them there.
+3. Choose the length (15 to 90 seconds), the shape (9:16, 16:9 or both), the languages, the captions and the music level.
 4. Press **Write the script**. Read it and correct it: this is the cheapest moment to change something.
 5. Press **Make the cartoon**.
 
@@ -170,7 +178,24 @@ A cartoon takes a long time, because every frame is drawn on your computer. You 
 
 With several languages, the cartoon is drawn once and then given a new voice for each language.
 
-**Sound:** laughs, falls, thunder and other story sounds are kept clearly audible. Music and background sounds such as wind and rain stay low under the voice. The **Music** setting changes both.
+**16:9 from a finished cartoon:** press **Make 16:9** beside it in the **Cartoons** list. The script, voice, music and sounds stay the same and only the picture is drawn again, in every language the cartoon has. It takes minutes and uses no Claude tokens. The button is missing if the files the cartoon was drawn from have been deleted.
+
+**Sound:** laughs, falls, thunder and other story sounds are kept clearly audible. Music and background sounds such as wind and rain stay low under the voice. Turning **Music** off removes the music and background sounds but keeps the story sounds.
+
+### 2D animation
+
+Flat 2D people in simple, colourful places, like many story channels on YouTube. The steps are the same as on the Cartoon page: idea, formula, characters and voices, script, then **Make the 2D animation**. These are different:
+
+- **Length** goes from 15 seconds to 10 minutes. Use 9:16 for Shorts and 16:9 for a normal YouTube video.
+- Drawing takes minutes, not hours, and uses no Claude tokens. Claude is used for the script, for planning the scenes and for checking them.
+- **Every scene is checked before it is drawn.** Claude looks at small test pictures of all the scenes, compares them with the script and corrects what does not match. For example, somebody the story puts under the umbrella must really be under it. The corrections are listed in the log.
+- It has its own list of characters. The ones from the Cartoon page are not in it, so press **Create character** to make them again in 2D, from words or a picture.
+- A character can be an **animal**: cat, dog, rabbit, mouse, monkey, pig, cow, buffalo, goat, horse, tiger, lion, fox, bear, elephant, frog, gecko, crocodile, chicken, duck or bird. It stands on two legs, so it can act and hold things. It wears clothes only if you ask for them.
+- With several languages, the film is drawn again for each one, and the words on signs are translated.
+
+You can pause at any time, even while it is speaking. **Resume** keeps every line already spoken.
+
+The first one takes about a minute longer, because the drawing kit sets itself up. It needs `brew install cairo pkgconf`.
 
 ### Explainer
 
@@ -236,7 +261,8 @@ cd voice-clone-tts/python
 | Folder | What is in it |
 |---|---|
 | `shorts-studio/data/videos`, `cartoons`, `explainers` | Finished videos |
-| `shorts-studio/data/cast` | Your cartoon characters |
+| `shorts-studio/data/cast`, `cast-2d` | Your cartoon characters and your 2D ones |
+| `shorts-studio/data/formulas` | The story formulas you created |
 | `voice-clone-tts/python/data` | Voices, when you run from source |
 | `~/Library/Application Support/com.sotheareach.voice-clone-tts/data` | Voices, when you use the installed app |
 

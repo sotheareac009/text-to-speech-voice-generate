@@ -36,9 +36,12 @@ that sounds untouched.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
+import librosa
 import numpy as np
 
+from khmer_repeat import clusters
 from mastering import _env_db
 
 # ── what counts as speech ──────────────────────────────────────────────────
@@ -226,6 +229,203 @@ def tighten(
         out[:fade] *= ramp
         out[-fade:] *= ramp[::-1]
     return out
+
+
+#: A silence between the two copies of a repeated word longer than this is a
+#: stop, and is closed to `LINK_GAP`. Taken from a recording of a person saying
+#: one: the copies ran on with about 0.1 s between them, most of that the next
+#: consonant closing.
+LINK_STOP = 0.14
+LINK_GAP = 0.08
+#: A silence this long beside a comma that has none of its own is only taken for
+#: a repeat when the same word is on both sides of it: a line whose start is
+#: rushed puts its comma where the repeat was due.
+LINK_LONG = 0.4
+#: And this long, always. The model also stops dead and adds a stray sound.
+LINK_ENDLESS = 1.0
+#: Shorter silences than `LINK_STOP` are never closed but still have to be
+#: placed: a repeat said properly has one, and overlooking it hands the repeat's
+#: place to the comma after it. Most of them are only a consonant closing, so
+#: leaving one unplaced costs little.
+LINK_NOTICE = 0.07
+LINK_NOTICE_REACH = 0.8
+#: What it costs to say a comma had no pause. It does happen, and less often
+#: than not.
+COMMA_MISSED = 0.5
+#: How far, in syllables, a silence may sit from its place in the text before
+#: it is taken for a pause of the model's own, at no mark at all.
+LINK_REACH = 2.0
+#: The same word either side of a silence scores under this in `_likeness`.
+#: Measured: seven real holes scored 0.04–0.18, six of them under it; other
+#: pauses 0.06–0.27. Good evidence and not proof, so it is worth part of a
+#: syllable (`LINK_ALIKE_WORTH`) and cannot overrule the text by itself.
+LINK_ALIKE = 0.11
+LINK_ALIKE_WORTH = 0.75
+
+
+def _spoken(text: str) -> int:
+    """Syllables as written, finals not counted. `syllables` counts មួយ as two,
+    which is fine for a rate and too coarse for finding a place."""
+    return sum(any("ក" <= ch <= "ឳ" for ch in piece) for piece in clusters(text)) + len(
+        _LATIN_SYLLABLE.findall(text)
+    )
+
+
+def _likeness(x: np.ndarray, stop: int, start: int, span: tuple[int, int], sample_rate: int) -> float:
+    """How far apart the sounds either side of a silence are; 0 is identical."""
+    best = float("inf")
+    for seconds in (0.15, 0.20, 0.25):
+        size = int(seconds * sample_rate)
+        before = x[max(span[0], stop - size) : stop]
+        after = x[start : min(span[1] + 1, start + size)]
+        if min(before.size, after.size) < 0.08 * sample_rate:
+            continue
+        shapes = [
+            librosa.feature.mfcc(
+                y=side, sr=sample_rate, n_mfcc=13, n_fft=1024,
+                hop_length=int(0.01 * sample_rate), n_mels=40,
+            )[1:]
+            for side in (before, after)
+        ]
+        costs, path = librosa.sequence.dtw(*shapes, metric="cosine")
+        best = min(best, float(costs[-1, -1]) / len(path))
+    return best
+
+
+def _line_up(
+    where: list[float],
+    alike: list[bool],
+    reach: list[float],
+    places: list[tuple[int, bool]],
+    commas: list[bool],
+) -> list[tuple[int, int]]:
+    """Which silence is at which place in the text, as (silence, place) pairs.
+
+    Both come in the same order, so they are lined up as two sequences, each
+    place used once: a silence that could be the repeat or the comma after it
+    is settled by the one that follows.
+    """
+    n, m = len(where), len(places)
+    # cost and matches for silences i.. against places j..
+    best: list[list[tuple[float, list[tuple[int, int]]]]] = [
+        [(0.0, [])] * (m + 1) for _ in range(n + 1)
+    ]
+    for j in range(m - 1, -1, -1):
+        best[n][j] = (best[n][j + 1][0] + COMMA_MISSED * commas[j], [])
+    for i in range(n - 1, -1, -1):
+        for j in range(m, -1, -1):
+            cost, matched = best[i + 1][j]
+            options = [(cost + reach[i], matched)]
+            if j < m:
+                cost, matched = best[i][j + 1]
+                options.append((cost + COMMA_MISSED * commas[j], matched))
+                cost, matched = best[i + 1][j + 1]
+                place, linked = places[j]
+                away = abs(where[i] - place)
+                # A tie leaves the pause alone.
+                away += 0.01 - LINK_ALIKE_WORTH * alike[i] if linked else 0.0
+                options.append((cost + away, [(i, j), *matched]))
+            best[i][j] = min(options, key=lambda option: option[0])
+    return best[0][0][1]
+
+
+@dataclass
+class Pause:
+    """A silence in the audio, and the mark in the text it was matched to."""
+
+    stop: int           # sample the speech stops at
+    start: int          # and starts again
+    place: int          # syllables of text before it
+    linked: bool        # inside a repeat, rather than at a comma or a space
+    alike: bool         # the same word on both sides
+
+
+def pauses(audio: np.ndarray, chunk: str, sample_rate: int, link: str) -> list[Pause]:
+    """The silences in this audio that can be placed in its text.
+
+    A silence is placed by how much speech comes before it and by whether the
+    same word is on both sides.
+    """
+    x = np.asarray(audio, dtype="float32").reshape(-1)
+    span = speech_span(x, sample_rate)
+    total = _spoken(chunk)
+    if span is None or not total:
+        return []
+    env = _env_db(x.astype("float64"), sample_rate, window_ms=ENVELOPE_MS)
+    loud = env > env.max() + SPEECH_FLOOR_DB
+    said = np.cumsum(loud)
+    # Inside the span these alternate: speech stops, speech starts.
+    edges = np.flatnonzero(np.diff(loud[span[0] : span[1] + 1].astype("int8"))) + span[0] + 1
+    holes = [
+        (int(stop), int(start))
+        for stop, start in zip(edges[0::2], edges[1::2])
+        if start - stop > LINK_NOTICE * sample_rate
+    ]
+    if not holes:
+        return []
+    alike = [_likeness(x, stop, start, span, sample_rate) < LINK_ALIKE for stop, start in holes]
+
+    places = [
+        (_spoken(chunk[:i]), ch == link)
+        for i, ch in enumerate(chunk)
+        if ch == link or ch.isspace() or ch in "។៕,，;:៖.!?…—"
+    ]
+    stops = {_spoken(chunk[:i]) for i, ch in enumerate(chunk) if ch in "។៕,，;:៖.!?…—"}
+    # A comma and the space after it are one pause, not two.
+    places = [p for i, p in enumerate(places) if i == 0 or p != places[i - 1]]
+    # The last full stop has the end of the audio, not a pause.
+    commas = [place in stops and place < total for place, _ in places]
+    matched = _line_up(
+        [total * float(said[stop]) / float(said[-1]) for stop, _ in holes],
+        alike,
+        [
+            LINK_REACH if start - stop > LINK_STOP * sample_rate else LINK_NOTICE_REACH
+            for stop, start in holes
+        ],
+        places,
+        commas,
+    )
+    used = {j for _, j in matched}
+    found = []
+    for i, j in matched:
+        pause = Pause(*holes[i], *places[j], alike[i])
+        seconds = (pause.start - pause.stop) / sample_rate
+        rival = any(
+            commas[k] and k not in used for k in (j - 1, j + 1) if 0 <= k < len(places)
+        )
+        doubtful = seconds >= LINK_ENDLESS or (rival and seconds >= LINK_LONG)
+        if not (pause.linked and doubtful and not pause.alike):
+            found.append(pause)
+    return found
+
+
+def close_links(
+    audio: np.ndarray, chunk: str, sample_rate: int, link: str
+) -> np.ndarray:
+    """Close the holes the model leaves inside a repeated word.
+
+    `link` marks the joins in `chunk`. The pauses at commas, full stops and
+    spaces are meant, and are left as they are.
+    """
+    x = np.array(audio, dtype="float32").reshape(-1)
+    if link not in chunk:
+        return x
+    keep = int(LINK_GAP * sample_rate)
+    fade = int(EDGE_FADE_MS * sample_rate / 1000.0)
+    ramp = np.linspace(1.0, 0.0, fade, dtype="float32")
+    out: list[np.ndarray] = []
+    at = 0
+    for pause in pauses(x, chunk, sample_rate, link):
+        seconds = (pause.start - pause.stop) / sample_rate
+        if not pause.linked or seconds <= LINK_STOP:
+            continue
+        cut, resume = pause.stop + keep // 2, pause.start - (keep - keep // 2)
+        # Cut in near-silence, and faded so that even room tone cannot click.
+        x[cut - fade : cut] *= ramp
+        x[resume : resume + fade] *= ramp[::-1]
+        out.append(x[at:cut])
+        at = resume
+    return np.concatenate([*out, x[at:]])
 
 
 def stretch(

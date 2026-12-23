@@ -24,7 +24,7 @@ export function CastFull({ image, name, onClose }: { image: string; name: string
 
   return (
     <div className="cast-full" role="dialog" aria-modal="true" aria-label={name} onClick={onClose}>
-      <img src={image} alt={`${name}, drawn as in the cartoon`} />
+      <img src={image} alt={`${name}, drawn as in the film`} />
       <strong>{name}</strong>
       <button ref={close} type="button" className="cast-full-x" aria-label="Close full screen">
         ✕

@@ -19,10 +19,14 @@
  * whole app — see voiceSettings.ts.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
+import { LANGUAGES, offered } from "./languages.ts";
+import { CostDetail, CostGauge, CostToggle, SHORT_FREE } from "./Cost";
+import { Pager } from "./Pager";
+import { PAGE_TILES, usePaged } from "./usePaged";
 import { Publish } from "./Publish";
 import { Social } from "./Social";
 import { Block } from "./Block";
@@ -40,21 +44,24 @@ import { keptPlace, type CaptionPlace } from "./captionPlace";
 import {
   cancelJob,
   pickLanguages,
-  eventsUrl,
   filePath,
   getShortsConfig,
   MOST_IDEAS,
+  resumeRun,
   startBatch,
   uploadFile,
   videoUrl,
   type BatchResult,
   type BatchStep,
+  type UnfinishedRun,
   type ShortsConfig,
   type ShortVideo,
 } from "./shortsApi";
+import { StepLog } from "./StepLog";
+import { follow } from "./jobs.ts";
+import { PauseButton, Unfinished, useUnfinished } from "./Unfinished";
 
 const LENGTHS = [30, 45, 60, 90, 120, 180];
-const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"];
 const TONES = [
   "Curious and punchy",
   "Calm and documentary",
@@ -245,7 +252,8 @@ export default function Batch() {
    * own script, voice, captions, title and hashtags — written once per idea
    * and said again for the rest, over one set of pictures. See retell.ts.
    */
-  const [langs, setLangs] = useKept<string[]>("langs", firstLanguages("batchLanguage"));
+  const [keptLangs, setLangs] = useKept<string[]>("langs", firstLanguages("batchLanguage"));
+  const langs = offered(keptLangs);
 
   // The app's one voice setting, not this page's. See voiceSettings.ts.
   const { voice, read, energy, master, pace, speed } = useVoiceSettings();
@@ -280,13 +288,16 @@ export default function Batch() {
 
   const [running, setRunning] = useState(false);
   const [jobId, setJobId] = useState("");
+  const unfinished = useUnfinished("batch", running);
   const [lines, setLines] = useState<string[]>([]);
   const [progress, setProgress] = useState(0);
   const [rows, setRows] = useState<BatchStep[]>([]);
   const [videos, setVideos] = useState<ShortVideo[]>([]);
+  const videoPage = usePaged(videos, PAGE_TILES);
+  /** Whose token detail is open; one at a time. */
+  const [costOpen, setCostOpen] = useState("");
   const [failed, setFailed] = useState<BatchResult["failed"]>([]);
   const logRef = useRef<HTMLPreElement>(null);
-  const streamRef = useRef<EventSource | null>(null);
 
   // The rows that are actually ideas. The queue is built from these, so the
   // row numbers on the page and the engine's own numbering are the same.
@@ -319,18 +330,20 @@ export default function Batch() {
 
   useEffect(() => {
     getShortsConfig()
-      .then(setConfig)
+      .then((got) => {
+        setConfig(got);
+        setOffline("");
+      })
       .catch((e: unknown) =>
         setOffline(e instanceof Error ? e.message : "The shorts engine is not answering."),
       );
   }, []);
 
-  // A log that follows itself, and a stream that is closed when this tab goes
-  // away — a left-open EventSource keeps reconnecting to a finished job.
+  // A log that follows itself. Its stream is left open when the page is left:
+  // the page is only hidden, and is still listening when it is come back to.
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [lines]);
-  useEffect(() => () => streamRef.current?.close(), []);
 
   /** Put the cursor in a row the moment it appears. */
   const rowRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -415,64 +428,95 @@ export default function Batch() {
         // whole list of renders.
         saveTo,
       });
-      setJobId(id);
-      const source = new EventSource(eventsUrl(id));
-      streamRef.current = source;
-      // The engine replays a job's whole log to anything that connects, so
-      // every connection — including a reconnection — starts the log again
-      // rather than appending a second copy of it.
-      source.addEventListener("open", () => setLines([]));
-      source.addEventListener("log", (e) => {
-        const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
-        setLines((prev) => [...prev, data.line]);
-        setProgress(data.progress);
-      });
-      // The render sends a step for every picture it draws as well; only the
-      // batch's own steps say which idea is where, so the rest are ignored.
-      source.addEventListener("step", (e) => {
-        const data = JSON.parse((e as MessageEvent).data) as {
-          batch?: BatchStep;
-          video?: ShortVideo;
-        };
-        if (!data.batch) return;
-        const step = data.batch;
-        setRows((prev) => {
-          const next = [...prev];
-          next[step.index] = step;
-          return next;
-        });
-        if (data.video) {
-          const made = data.video;
-          setVideos((prev) => (prev.some((v) => v.file === made.file) ? prev : [...prev, made]));
-        }
-      });
-      source.addEventListener("done", (e) => {
-        const result = JSON.parse((e as MessageEvent).data) as BatchResult;
-        setVideos(result.videos ?? []);
-        setFailed(result.failed ?? []);
-        setProgress(1);
-        setRunning(false);
-        source.close();
-      });
-      source.addEventListener("error", (e) => {
-        const raw = (e as MessageEvent).data;
-        if (!raw) {
-          // No payload means the connection dropped, not the batch. A batch of
-          // ten is hours of rendering and a stream that long will blip;
-          // treating that as a failure would report a stop that never
-          // happened and abandon a job still running. EventSource reconnects
-          // by itself, the log is replayed, and the rows pick up again at the
-          // next idea the engine starts.
-          return;
-        }
-        setError((JSON.parse(raw) as { error: string }).error);
-        setRunning(false);
-        source.close();
-      });
+      listen(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setRunning(false);
     }
+  }
+
+  /** Carry on with a list that was put down. Its ideas become the queue again. */
+  async function onResume(waiting: UnfinishedRun) {
+    setError("");
+    setLines([]);
+    setProgress(0);
+    setRunning(true);
+    try {
+      const { jobId: id, run } = await resumeRun(waiting.id);
+      const asked = run.request.ideas ?? [];
+      setIdeas(asked);
+      setLangs(pickLanguages(run.request.languages ?? [], run.request.language ?? language));
+      setRows([]);
+      setFailed([]);
+      setVideos(run.items.flatMap((item) => Object.values(item.made)));
+      listen(id);
+      // It is going on now, so it is no longer waiting.
+      void unfinished.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setRunning(false);
+      void unfinished.refresh();
+    }
+  }
+
+  function listen(id: string) {
+    setJobId(id);
+    const source = follow(id, "batch", "Your batch");
+    // The engine replays a job's whole log to anything that connects, so
+    // every connection — including a reconnection — starts the log again
+    // rather than appending a second copy of it.
+    source.addEventListener("open", () => setLines([]));
+    source.addEventListener("log", (e) => {
+      const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+      setLines((prev) => [...prev, data.line]);
+      setProgress(data.progress);
+    });
+    // The render sends a step for every picture it draws as well; only the
+    // batch's own steps say which idea is where, so the rest are ignored.
+    source.addEventListener("step", (e) => {
+      const data = JSON.parse((e as MessageEvent).data) as {
+        batch?: BatchStep;
+        video?: ShortVideo;
+      };
+      if (!data.batch) return;
+      const step = data.batch;
+      setRows((prev) => {
+        const next = [...prev];
+        next[step.index] = step;
+        return next;
+      });
+      if (data.video) {
+        const made = data.video;
+        setVideos((prev) => (prev.some((v) => v.file === made.file) ? prev : [...prev, made]));
+      }
+    });
+    source.addEventListener("done", (e) => {
+      const result = JSON.parse((e as MessageEvent).data) as BatchResult;
+      setVideos(result.videos ?? []);
+      setFailed(result.failed ?? []);
+      setProgress(1);
+      setRunning(false);
+      source.close();
+    });
+    source.addEventListener("error", (e) => {
+      const raw = (e as MessageEvent).data;
+      if (!raw) {
+        // No payload means the connection dropped, not the batch. A batch of
+        // ten is hours of rendering and a stream that long will blip;
+        // treating that as a failure would report a stop that never
+        // happened and abandon a job still running. EventSource reconnects
+        // by itself, the log is replayed, and the rows pick up again at the
+        // next idea the engine starts.
+        return;
+      }
+      setError((JSON.parse(raw) as { error: string }).error);
+      setRunning(false);
+      source.close();
+    });
+    source.addEventListener("paused", () => {
+      setRunning(false);
+      source.close();
+    });
   }
 
   async function save(file: string) {
@@ -506,6 +550,17 @@ export default function Batch() {
           <p className="hint">{error}</p>
         </Block>
       )}
+
+      <Unfinished
+        items={unfinished.items}
+        busy={running || blocked}
+        replaces={(run) =>
+          ready.length && ready.join("\n") !== run.ideas?.join("\n") ? "the ideas on the page" : ""
+        }
+        onResume={(run) => void onResume(run)}
+        onChange={() => void unfinished.refresh()}
+        onError={setError}
+      />
 
       <Block
         fold
@@ -965,7 +1020,7 @@ export default function Batch() {
       <Block
         fold
         title="Make them"
-        note="One video at a time, in order. An idea that fails is reported and the rest carry on — closing this tab does not stop the engine, but coming back shows the log from the beginning."
+        note="One video at a time, in order. An idea that fails is reported and the rest carry on. Use the rest of the app meanwhile: this carries on, and an alert says when it is done."
       >
         <div className="setup-row" style={{ marginTop: 0 }}>
           <button
@@ -979,6 +1034,7 @@ export default function Batch() {
                   ready.length * wanted.length === 1 ? "" : "s"
                 }`}
           </button>
+          {running && jobId && unfinished.able && <PauseButton job={jobId} onError={setError} />}
           {running && jobId && (
             <button
               className="stop"
@@ -1003,9 +1059,7 @@ export default function Batch() {
         </div>
 
         {lines.length > 0 && (
-          <pre className="setup-log" ref={logRef}>
-            {lines.join("\n")}
-          </pre>
+          <StepLog lines={lines} running={running} boxRef={logRef} />
         )}
 
         {failed.length > 0 && (
@@ -1025,8 +1079,9 @@ export default function Batch() {
           aside={<span className="count">{videos.length} made</span>}
         >
           <div className="batch-videos">
-            {videos.map((video) => (
-              <div className="batch-video" key={video.file}>
+            {videoPage.shown.map((video) => (
+              <Fragment key={video.file}>
+              <div className="batch-video">
                 <video src={videoUrl(video.file)} controls playsInline preload="metadata" />
                 {/* Which language, when a run made the same idea in several
                     — two files of one idea are otherwise indistinguishable
@@ -1043,12 +1098,39 @@ export default function Batch() {
                     Your copy: {video.saved.split("/").slice(-2).join("/")}
                   </span>
                 )}
+                {video.spent && (
+                  <span className="batch-cost">
+                    <CostGauge spent={video.spent} />
+                    <CostToggle
+                      spent={video.spent}
+                      id={video.id}
+                      title={video.title}
+                      open={costOpen === video.id}
+                      onToggle={() => setCostOpen(costOpen === video.id ? "" : video.id)}
+                    />
+                  </span>
+                )}
                 <button className="btn ghost tiny" onClick={() => save(video.file)}>
                   {isTauri() ? "Show in Finder" : "Download MP4"}
                 </button>
               </div>
+              {/* Under its row rather than in the tile, which is too narrow
+                  for it, and named because it is no longer beside it. */}
+              {costOpen === video.id && video.spent?.steps && (
+                <div className="batch-cost-detail">
+                  <strong>{video.title}</strong>
+                  <CostDetail
+                    spent={video.spent}
+                    id={video.id}
+                    free={SHORT_FREE}
+                    apart="Research and drafts that were not used are not counted here."
+                  />
+                </div>
+              )}
+              </Fragment>
             ))}
           </div>
+          <Pager {...videoPage.turn} of="videos" />
         </Block>
       )}
 

@@ -262,20 +262,11 @@ def designed_voice(
         best: np.ndarray | None = None
         best_score: tuple | None = None
         for take in range(DESIGN_TAKES):
-            audio = np.asarray(
-                model.generate(
-                    text=f"({voice.describe}){SEED_TEXT}",
-                    cfg_value=DESIGN_CFG,
-                    inference_timesteps=DESIGN_TIMESTEPS,
-                ),
-                dtype="float32",
-            ).reshape(-1)
-            if audio.size < int(0.4 * rate) or not np.any(audio):
+            made = design_take(model, voice.describe, voice.f0_range)
+            if made is None:
                 print(f"[engine]   take {take + 1}: empty, skipping", flush=True)
                 continue
-
-            audio = condition_reference(audio, rate, REFERENCE_LUFS)
-            score, note = _score_take(audio, rate, voice)
+            audio, score, note = made
             print(f"[engine]   take {take + 1}: {note}", flush=True)
             if best_score is None or score > best_score:
                 best, best_score = audio, score
@@ -292,7 +283,45 @@ def designed_voice(
     return str(path)
 
 
-def _score_take(audio: np.ndarray, rate: int, voice: BuiltinVoice) -> tuple[tuple, str]:
+#: Where the pitch of a voice made on request should land. Wider than a
+#: built-in's, because the words asked for can be anybody of that kind.
+KIND_RANGES: dict[str, tuple[float, float]] = {
+    "man": (80.0, 190.0),
+    "woman": (150.0, 280.0),
+    "child": (210.0, 380.0),
+}
+#: The most a description may be. Past an age and a manner it only blurs.
+DESCRIBE_MAX = 200
+
+
+def tidy_description(text: str) -> str:
+    """One line with no brackets: the model takes what is in them as direction,
+    so one inside the description would end it early and be read aloud."""
+    return " ".join(re.sub(r"[()\[\]{}<>]", " ", text).split())[:DESCRIBE_MAX].strip()
+
+
+def design_take(
+    model, describe: str, f0_range: tuple[float, float]
+) -> tuple[np.ndarray, tuple, str] | None:
+    """One new voice saying `SEED_TEXT`, with how well it came out. None if empty."""
+    rate = model.tts_model.sample_rate
+    audio = np.asarray(
+        model.generate(
+            text=f"({describe}){SEED_TEXT}",
+            cfg_value=DESIGN_CFG,
+            inference_timesteps=DESIGN_TIMESTEPS,
+        ),
+        dtype="float32",
+    ).reshape(-1)
+    if audio.size < int(0.4 * rate) or not np.any(audio):
+        return None
+    audio = condition_reference(audio, rate, REFERENCE_LUFS)
+    return (audio, *_score_take(audio, rate, f0_range))
+
+
+def _score_take(
+    audio: np.ndarray, rate: int, f0_range: tuple[float, float]
+) -> tuple[tuple, str]:
     """Rank one design take. Higher is better.
 
     Two things decide it: whether the fundamental landed in the range this voice
@@ -303,7 +332,7 @@ def _score_take(audio: np.ndarray, rate: int, voice: BuiltinVoice) -> tuple[tupl
     from consistency import voice_print
 
     print_ = voice_print(audio, rate)
-    low, high = voice.f0_range
+    low, high = f0_range
     in_range = bool(np.isfinite(print_.f0_hz) and low <= print_.f0_hz <= high)
     # Distance outside the range, so a near miss still beats a wild one.
     if not np.isfinite(print_.f0_hz):

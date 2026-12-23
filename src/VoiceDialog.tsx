@@ -12,7 +12,7 @@
  * viewport is the only kind that cannot be cut off by whatever it opened in.
  */
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import {
   ChoiceList,
@@ -20,10 +20,12 @@ import {
   masterChoices,
   readChoices,
   readDefaults,
+  refreshVoices,
   useTuner,
   voiceChoices,
   type Choice,
 } from "./Picker";
+import { askingAboutVoice, type MyVoiceActions } from "./MyVoice.tsx";
 import { buttonText } from "./choices.ts";
 import * as settings from "./voiceSettings.ts";
 
@@ -122,11 +124,14 @@ export function labelFor(
 /** The three lists, built from the engine's catalogue. */
 export function useVoiceChoices() {
   const tuner = useTuner();
+  // The same lists until the engine sends others: a new one sends the reader back to the chosen row.
+  const lists = useMemo(
+    () => ({ voice: voiceChoices(tuner.catalog), read: readChoices(tuner.catalog), master: masterChoices(tuner.catalog) }),
+    [tuner.catalog],
+  );
   return {
     why: tuner.why,
-    voice: voiceChoices(tuner.catalog),
-    read: readChoices(tuner.catalog),
-    master: masterChoices(tuner.catalog),
+    ...lists,
     /** How loud each step of the energy slider is called, in the engine's words. */
     energy: tuner.catalog?.energy ?? [],
     /** The sentence the engine will be handed, for the dialog to show. */
@@ -171,19 +176,26 @@ export function VoiceRow() {
 export interface VoiceDialogProps {
   /** Opens the page where a new voice is cloned from a sample. */
   onClone?: () => void;
+  /** Renames and deletes the voices made on this machine. */
+  mine?: MyVoiceActions;
 }
 
-export function VoiceDialog({ onClone }: VoiceDialogProps) {
+export function VoiceDialog({ onClone, mine }: VoiceDialogProps) {
   const tab = useVoiceDialog();
   const value = useVoiceSettings();
   const lists = useVoiceChoices();
   const open = tab !== null;
 
+  // The list as it is now, and not as it was when the app started.
+  useEffect(() => {
+    if (open) void refreshVoices();
+  }, [open]);
+
   // Escape closes it from anywhere, including from inside the filter box.
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !askingAboutVoice()) {
         event.stopPropagation();
         closeVoiceDialog();
       }
@@ -210,7 +222,7 @@ export function VoiceDialog({ onClone }: VoiceDialogProps) {
       {/* The click that closes it is on the shade, so a click that lands on
           the panel must not travel up to it and close the thing it hit. */}
       <div
-        className="vd-box"
+        className="vd-box voice-box"
         role="dialog"
         aria-modal="true"
         aria-label="Voice settings"
@@ -245,11 +257,13 @@ export function VoiceDialog({ onClone }: VoiceDialogProps) {
         <p className="pick-note">{here.note}</p>
 
         <ChoiceList
+          key={tab}
           value={now.value}
           choices={now.choices}
           why={lists.why}
           grab
           onPick={now.pick}
+          mine={tab === "voice" ? mine : undefined}
         />
 
         {/* Pace and speed sit under every tab because they apply to all of
@@ -305,18 +319,16 @@ export function VoiceDialog({ onClone }: VoiceDialogProps) {
           </label>
         </div>
 
-        {/* What all of that adds up to, in the words the engine is handed. */}
-        {lists.instruction(value) ? (
-          <p className="hint muted mono vd-say">{lists.instruction(value)}</p>
-        ) : null}
-
-        {onClone ? (
-          <div className="vd-foot">
-            <button type="button" className="btn ghost tiny" onClick={onClone}>
-              Clone a new voice from a sample…
+        {/* What all of that adds up to, in the words the engine is handed: one
+            line of it, and the rest on hover, because the list needs the room. */}
+        <div className="vd-foot">
+          <p className="hint muted mono vd-say" title={lists.instruction(value) || undefined}>{lists.instruction(value)}</p>
+          {onClone ? (
+            <button type="button" className="btn ghost tiny" title="Clone a new voice from a sample" onClick={onClone}>
+              + Clone a voice
             </button>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
     </div>
   );

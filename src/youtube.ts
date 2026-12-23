@@ -6,6 +6,7 @@
  * see src-tauri/src/youtube/.
  */
 
+import { withoutNames } from "./castVoices.ts";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { CartoonItem, ShortVideo } from "./shortsApi";
@@ -215,15 +216,16 @@ function nameIn(name: string, language?: string): string {
  * somebody watch, and it is already in the language of the film. Two sentences
  * at most, because further in is where the ending is.
  */
-export function cartoonForYoutube(item: CartoonItem, usual: string): Publishable {
-  const lines = (item.script ?? "").match(/[^។៕.!?]+[។៕.!?]+["”’»]?/g) ?? [];
+export function cartoonForYoutube(item: CartoonItem, usual: string, kind = "Cartoon"): Publishable {
+  const lines = withoutNames(item.script ?? "").match(/[^។៕.!?]+[។៕.!?]+["”’»]?/g) ?? [];
   const opening = lines.slice(0, 2).map((line) => line.trim()).join(" ");
   const tags = [
     nameIn(item.request?.character?.trim() || usual, item.language),
     item.language ?? "",
-    "Cartoon",
+    kind,
     "Animation",
-    "Shorts",
+    // YouTube counts only upright and square videos as Shorts.
+    item.shape === "wide" ? "" : "Shorts",
   ]
     .map(hashtag)
     .filter((tag, at, all) => tag && all.indexOf(tag) === at);
@@ -232,7 +234,7 @@ export function cartoonForYoutube(item: CartoonItem, usual: string): Publishable
     title: item.title,
     seconds: item.seconds,
     bytes: item.bytes,
-    language: item.language,
+    language: item.shape === "wide" ? [item.language, "16:9"].filter(Boolean).join(" · ") : item.language,
     from: "cartoons",
     draft: {
       title: item.title.trim().slice(0, TITLE_MAX),

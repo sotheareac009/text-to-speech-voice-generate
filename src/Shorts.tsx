@@ -15,6 +15,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { LANGUAGES, offered } from "./languages.ts";
+import { CostDetail, CostGauge, CostToggle, SHORT_FREE } from "./Cost";
+import { Pager } from "./Pager";
+import { PAGE_ROWS, useEnginePages } from "./usePaged";
 import { Block } from "./Block";
 import { Sheet } from "./Sheet";
 import {
@@ -35,12 +39,14 @@ import {
   deleteShort,
   filePath,
   estimateSeconds,
-  eventsUrl,
   getShorts,
+  getShortsPage,
   getShortsConfig,
-  sameShort,
   sayAgain,
   startRender,
+  getRuns,
+  resumeRun,
+  type UnfinishedRun,
   startSceneImage,
   startSceneImages,
   startSceneVoice,
@@ -59,6 +65,9 @@ import {
   type ShortsConfig,
   type ShortVideo,
 } from "./shortsApi";
+import { StepLog } from "./StepLog";
+import { begin, follow, type Work } from "./jobs.ts";
+import { PauseButton, Unfinished, useUnfinished } from "./Unfinished";
 
 const LENGTHS = [30, 45, 60, 90, 120, 180, 240, 300];
 
@@ -97,7 +106,6 @@ function effortMinutes(seconds: number, khmer: boolean): number {
   const speaking = seconds / (khmer ? 60 : 75);
   return Math.round((drawing + speaking + 0.4 + seconds / 180) * 10) / 10;
 }
-const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"];
 const TONES = [
   "Curious and punchy",
   "Calm and documentary",
@@ -209,7 +217,8 @@ export default function Shorts() {
    * pictures to draw, about forty seconds of GPU each, for two videos that
    * are no longer the same video.
    */
-  const [langs, setLangs] = useKept<string[]>("langs", firstLanguages("language"));
+  const [keptLangs, setLangs] = useKept<string[]>("langs", firstLanguages("language"));
+  const langs = offered(keptLangs);
   /*
    * What the script on the page is actually written in.
    *
@@ -323,6 +332,7 @@ export default function Shorts() {
   const [imgJob, setImgJob] = useState("");
   const [voiceJob, setVoiceJob] = useState("");
   const [renderJob, setRenderJob] = useState("");
+  const unfinished = useUnfinished("short", rendering);
   /*
    * Speak it all again, even though the lines have not changed.
    *
@@ -353,13 +363,14 @@ export default function Shorts() {
    * language beside a finished video.
    */
   const [runLangs, setRunLangs] = useState<string[]>([]);
-  const [library, setLibrary] = useState<ShortVideo[]>([]);
+  /** One page of the library; the engine holds the rest. */
+  const libraryPage = useEnginePages((page) => getShortsPage(page, PAGE_ROWS));
+  const library = libraryPage.got?.items ?? [];
+  const refreshLibrary = libraryPage.refresh;
+  /** Whose token detail is open in the library; one at a time. */
+  const [costOpen, setCostOpen] = useState("");
   const logRef = useRef<HTMLPreElement>(null);
   const imgLogRef = useRef<HTMLPreElement>(null);
-
-  const refreshLibrary = useCallback(() => {
-    getShorts().then(setLibrary).catch(() => undefined);
-  }, []);
 
   const check = useCallback(async () => {
     try {
@@ -573,19 +584,30 @@ export default function Shorts() {
    * Gives up after fifteen minutes, which is far longer than any render on
    * this machine, so a failed render does not leave a timer running forever.
    */
-  function watchFor(jobId: string) {
+  /** `had` is how many of its videos were there before this pass at it. */
+  function watchFor(runId: string, had: number, work: Work) {
     const until = Date.now() + 15 * 60_000;
     const tick = async () => {
       try {
+        // An engine that was restarted is not rendering it any more, and says
+        // so by offering it back.
+        if ((await getRuns("short"))?.some((run) => run.id === runId)) {
+          const why = "The engine was closed or restarted. Press Resume to carry on from there.";
+          setRendering(false);
+          setError(why);
+          work.failed(why);
+          return;
+        }
         const videos = await getShorts();
-        // A run of several languages numbers its videos after the job, so
-        // what is watched for is the job's whole family, not one id.
-        const mine = videos.filter((v) => v.id === jobId || v.id.startsWith(`${jobId}-`));
-        if (mine.length) {
+        // A run of several languages numbers its videos after the run, so
+        // what is watched for is its whole family, not one id.
+        const mine = videos.filter((v) => v.id === runId || v.id.startsWith(`${runId}-`));
+        if (mine.length > had) {
           setMade(mine.sort((a, b) => a.id.localeCompare(b.id)));
-          setLibrary(videos);
+          refreshLibrary();
           setProgress(1);
           setRendering(false);
+          work.done(mine.length === 1 ? mine[0].title : `${mine.length} videos.`);
           return;
         }
       } catch {
@@ -595,6 +617,7 @@ export default function Shorts() {
       else {
         setRendering(false);
         setError("Lost contact with the shorts engine while it was rendering.");
+        work.failed("Lost contact with the shorts engine while it was rendering.");
       }
     };
     setTimeout(tick, 5000);
@@ -641,6 +664,7 @@ export default function Shorts() {
     setError("");
     setWriting(true);
     setSaying("");
+    const work = begin("shorts", "The script", true);
     try {
       const first = await writeScript(idea, seconds, tone, writeIn);
       startFresh(first, writeIn);
@@ -659,8 +683,10 @@ export default function Shorts() {
           );
         }
       }
+      work.done(first.title);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      work.failed(e instanceof Error ? e.message : String(e));
     } finally {
       setSaying("");
       setWriting(false);
@@ -680,7 +706,7 @@ export default function Shorts() {
       const { jobId, project: id } = await startSceneImages(script, imageStyle, project || undefined);
       setImgJob(jobId);
       setProject(id);
-      const source = new EventSource(eventsUrl(jobId));
+      const source = follow(jobId, "shorts", "Your pictures");
       source.addEventListener("log", (e) => {
         const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
         setImgLines((prev) => [...prev, data.line]);
@@ -727,7 +753,7 @@ export default function Shorts() {
         prompt: script.scenes[index].imagePrompt,
         style: imageStyle,
       });
-      const source = new EventSource(eventsUrl(jobId));
+      const source = follow(jobId, "shorts", "The new picture", { small: true });
       source.addEventListener("done", (e) => {
         const shot = JSON.parse((e as MessageEvent).data) as SceneShot;
         setShots((prev) => prev.map((s) => (s.index === index ? shot : s)));
@@ -767,7 +793,7 @@ export default function Shorts() {
       // have been drawn; the pictures then join the same one.
       setProject(id);
       setVoiceJob(jobId);
-      const source = new EventSource(eventsUrl(jobId));
+      const source = follow(jobId, "shorts", "The spoken line", { small: true });
       source.addEventListener("done", (e) => {
         const take = JSON.parse((e as MessageEvent).data) as SceneTake;
         setTakes((prev) => [
@@ -800,7 +826,7 @@ export default function Shorts() {
    * picture and pressing render then costs that one scene — everything else
    * is already made and is reused.
    */
-  function open(item: ShortVideo) {
+  function open(item: ShortVideo & { sisters: ShortVideo[] }) {
     /*
      * Every language of this short, not only the file that was clicked.
      *
@@ -809,7 +835,7 @@ export default function Shorts() {
      * home with half of itself missing — the Khmer script, its spoken lines
      * and its video all still on disk and all out of reach.
      */
-    const sisters = sameShort(item, library);
+    const { sisters } = item;
     setMade([...sisters].sort((a, b) => a.id.localeCompare(b.id)));
     setLangSteps([]);
     setError("");
@@ -847,7 +873,12 @@ export default function Shorts() {
       ),
     );
     setFreshVoice(false);
-    if (made?.voice) {
+    if (made) putBack(made);
+  }
+
+  /** The controls as they were for something made, or part made, earlier. */
+  function putBack(made: NonNullable<ShortVideo["request"]>) {
+    if (made.voice) {
       // Loading an old video sets the app's voice to the one it was spoken
       // with, which is the point of loading it: the next render matches.
       voiceStore.set({
@@ -858,18 +889,18 @@ export default function Shorts() {
         speed: made.voice.speed ?? voiceStore.DEFAULTS.speed,
       });
     }
-    if (made?.visuals?.style !== undefined) setImageStyle(made.visuals.style);
-    if (made?.transition) {
+    if (made.visuals?.style !== undefined) setImageStyle(made.visuals.style);
+    if (made.transition) {
       setTransition(made.transition.name);
       if (made.transition.seconds) setTransSeconds(made.transition.seconds);
     }
-    if (made?.captions) {
+    if (made.captions) {
       setCapOn(made.captions.on);
       setCapStyle(made.captions.style as "pop" | "minimal" | "boxed");
       setCapPosition(made.captions.position as "middle" | "bottom");
       setCapUpper(made.captions.uppercase);
     }
-    if (made?.music) {
+    if (made.music) {
       setMusicOn(made.music.on);
       setMusicVolume(made.music.volume);
     }
@@ -923,71 +954,129 @@ export default function Shorts() {
         project: project || undefined,
         respeak: freshVoice,
       });
-      setRenderJob(jobId);
-      const source = new EventSource(eventsUrl(jobId));
-      source.addEventListener("log", (e) => {
-        const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
-        setLines((prev) => [...prev, data.line]);
-        setProgress(data.progress);
-      });
-      // A render that draws its own pictures shows them in their scenes as it
-      // goes, exactly as the picture step does — so pressing Make the video
-      // with nothing drawn is still something to watch rather than a bar.
-      source.addEventListener("step", (e) => {
-        const data = JSON.parse((e as MessageEvent).data) as Partial<SceneShot> & {
-          project?: string;
-          language?: LanguageStep;
-        };
-        // Which language is being made, when there is more than one.
-        if (data.language) {
-          setLangSteps((was) => {
-            const rest = was.filter((one) => one.index !== data.language!.index);
-            return [...rest, data.language!].sort((a, b) => a.index - b.index);
-          });
-          return;
-        }
-        if (data.project && !data.name) {
-          setProject(data.project);
-          return;
-        }
-        const shot = data as SceneShot;
-        setShots((prev) => [...prev.filter((s) => s.index !== shot.index), shot]);
-      });
-      source.addEventListener("done", (e) => {
-        const set = JSON.parse((e as MessageEvent).data) as LanguageSet;
-        setMade(set.videos ?? []);
-        // A language that did not come out is said once, plainly, rather
-        // than leaving a gap the page never explains.
-        if (set.failed?.length) {
-          setError(set.failed.map((one) => `${one.language}: ${one.why}`).join(" · "));
-        }
-        setProgress(1);
-        setRendering(false);
-        source.close();
-        refreshLibrary();
-      });
-      source.addEventListener("error", (e) => {
-        const raw = (e as MessageEvent).data;
-        if (raw) {
-          setError((JSON.parse(raw) as { error: string }).error);
-          setRendering(false);
-          source.close();
-          return;
-        }
-        // No data means the *connection* failed, not the render. The render
-        // itself is already running on the other side and will finish whether
-        // or not this window is listening, so rather than giving up — or
-        // worse, waiting forever for a stream that is gone — watch the library
-        // for the video to appear.
-        if (source.readyState === EventSource.CLOSED) {
-          setLines((prev) => [...prev, "Lost the live log — watching for the finished video…"]);
-          watchFor(jobId);
-        }
-      });
+      listen(jobId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setRendering(false);
     }
+  }
+
+  /** What on the page would be lost to carrying this one on. */
+  const replaces = (run: UnfinishedRun) =>
+    script && script.title !== run.title ? "the script on the page" : "";
+
+  /**
+   * Carry on with a short that was put down.
+   *
+   * Its script, pictures and settings come back onto the page first, so what
+   * is on screen is what is being made, as it was when it was paused.
+   */
+  async function onResume(waiting: UnfinishedRun) {
+    setError("");
+    setLines([]);
+    setProgress(0);
+    setLangSteps([]);
+    setRendering(true);
+    try {
+      const { jobId, run } = await resumeRun(waiting.id);
+      const { request, items } = run;
+      const item = items[0];
+      const first = request.language || writeIn;
+      const all = pickLanguages(request.languages ?? [], first);
+      const scripts: Record<string, Script> = { [first]: request.script };
+      for (const one of request.scripts ?? []) scripts[one.language] = one.script;
+      Object.assign(scripts, item.scripts);
+      setScriptLang(first);
+      setByLang(scripts);
+      setShowing(all[0]);
+      setLangs(all);
+      setRunLangs(all);
+      setProject(Object.values(item.projects)[0] ?? "");
+      setShots(
+        item.shots.flatMap((name, index) =>
+          name ? [{ index, name, prompt: request.script.scenes[index]?.imagePrompt ?? "", seed: 0 }] : [],
+        ),
+      );
+      setTakes([]);
+      setFreshVoice(false);
+      putBack(request);
+      const before = Object.values(item.made);
+      setMade(before);
+      listen(jobId, run.id, before.length);
+      // It is going on now, so it is no longer waiting.
+      void unfinished.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setRendering(false);
+      void unfinished.refresh();
+    }
+  }
+
+  /** Follow a render's log. Videos are named after the run, whichever job makes them. */
+  function listen(jobId: string, runId = jobId, had = 0) {
+    setRenderJob(jobId);
+    const source = follow(jobId, "shorts", "Your short", {
+      // The render itself is running on the other side and will finish
+      // whether or not this window is listening, so rather than giving up
+      // the library is watched for the video to appear.
+      keeps: (work) => {
+        setLines((prev) => [...prev, "Lost the live log — watching for the finished video…"]);
+        watchFor(runId, had, work);
+      },
+    });
+    source.addEventListener("log", (e) => {
+      const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
+      setLines((prev) => [...prev, data.line]);
+      setProgress(data.progress);
+    });
+    // A render that draws its own pictures shows them in their scenes as it
+    // goes, exactly as the picture step does — so pressing Make the video
+    // with nothing drawn is still something to watch rather than a bar.
+    source.addEventListener("step", (e) => {
+      const data = JSON.parse((e as MessageEvent).data) as Partial<SceneShot> & {
+        project?: string;
+        language?: LanguageStep;
+      };
+      // Which language is being made, when there is more than one.
+      if (data.language) {
+        setLangSteps((was) => {
+          const rest = was.filter((one) => one.index !== data.language!.index);
+          return [...rest, data.language!].sort((a, b) => a.index - b.index);
+        });
+        return;
+      }
+      if (data.project && !data.name) {
+        setProject(data.project);
+        return;
+      }
+      const shot = data as SceneShot;
+      setShots((prev) => [...prev.filter((s) => s.index !== shot.index), shot]);
+    });
+    source.addEventListener("done", (e) => {
+      const set = JSON.parse((e as MessageEvent).data) as LanguageSet;
+      setMade(set.videos ?? []);
+      // A language that did not come out is said once, plainly, rather
+      // than leaving a gap the page never explains.
+      if (set.failed?.length) {
+        setError(set.failed.map((one) => `${one.language}: ${one.why}`).join(" · "));
+      }
+      setProgress(1);
+      setRendering(false);
+      source.close();
+      refreshLibrary();
+    });
+    source.addEventListener("error", (e) => {
+      const raw = (e as MessageEvent).data;
+      if (raw) {
+        setError((JSON.parse(raw) as { error: string }).error);
+        setRendering(false);
+        source.close();
+      }
+    });
+    source.addEventListener("paused", () => {
+      setRendering(false);
+      source.close();
+    });
   }
 
   return (
@@ -1024,6 +1113,15 @@ export default function Shorts() {
         </div>
       )}
       {error && <div className="alert">{error}</div>}
+
+      <Unfinished
+        items={unfinished.items}
+        busy={rendering || drawing || blocked}
+        replaces={replaces}
+        onResume={(run) => void onResume(run)}
+        onChange={() => void unfinished.refresh()}
+        onError={setError}
+      />
 
       {/* ── 1 ───────────────────────────────────────────────────────────── */}
       <Block
@@ -1753,6 +1851,7 @@ export default function Shorts() {
             />
             <span>Speak every scene again</span>
           </label>
+          {rendering && renderJob && unfinished.able && <PauseButton job={renderJob} onError={setError} />}
           {rendering && renderJob && (
             <Stop
               what="the render"
@@ -1806,9 +1905,7 @@ export default function Shorts() {
         )}
 
         {lines.length > 0 && (
-          <pre className="setup-log" ref={logRef}>
-            {lines.join("\n")}
-          </pre>
+          <StepLog lines={lines} running={rendering} boxRef={logRef} />
         )}
 
         {/* Side by side once there is more than one. Stacked, two full-size
@@ -1874,9 +1971,9 @@ export default function Shorts() {
             {library.map((item) => (
               <div
                 key={item.id}
-                className={made.some((one) => one.id === item.id) ? "take active" : "take"}
+                className={`take${made.some((one) => one.id === item.id) ? " active" : ""}${costOpen === item.id ? " opened" : ""}`}
               >
-                <button className="take-main" onClick={() => open(item)}>
+                <button className={item.spent ? "take-main costed brief" : "take-main"} onClick={() => open(item)}>
                   <span className="take-text">
                     {item.title}
                     {/* Which language, and how many sisters it has. Two cuts
@@ -1889,13 +1986,21 @@ export default function Shorts() {
                     {new Date(item.created).toLocaleString()} · {item.seconds.toFixed(0)}s ·{" "}
                     {(item.bytes / 1e6).toFixed(1)} MB
                     {(() => {
-                      const others = sameShort(item, library).length - 1;
+                      const others = item.sisters.length - 1;
                       return others > 0
                         ? ` · opens with ${others} more language${others > 1 ? "s" : ""}`
                         : "";
                     })()}
                   </span>
+                  {item.spent && <CostGauge spent={item.spent} />}
                 </button>
+                <CostToggle
+                  spent={item.spent}
+                  id={item.id}
+                  title={item.title}
+                  open={costOpen === item.id}
+                  onToggle={() => setCostOpen(costOpen === item.id ? "" : item.id)}
+                />
                 {item.request?.script && (
                   <button
                     className="take-drop"
@@ -1903,7 +2008,7 @@ export default function Shorts() {
                     onClick={() => {
                       // The script only — every language of it, if it has
                       // sisters, so a rewrite starts from the whole short.
-                      const family = sameShort(item, library);
+                      const family = item.sisters;
                       const was = item.language ?? item.request!.language ?? writeIn;
                       const back: Record<string, Script> = {};
                       for (const one of family) {
@@ -1934,9 +2039,18 @@ export default function Shorts() {
                 >
                   ✕
                 </button>
+                {costOpen === item.id && item.spent?.steps && (
+                  <CostDetail
+                    spent={item.spent}
+                    id={item.id}
+                    free={SHORT_FREE}
+                    apart="Research and drafts that were not used are not counted here."
+                  />
+                )}
               </div>
             ))}
           </div>
+          <Pager {...libraryPage.turn} of="videos" />
         </Block>
       )}
     </>

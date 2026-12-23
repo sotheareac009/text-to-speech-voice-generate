@@ -96,6 +96,7 @@ npm run build
 ## More
 
 - [Full guide](docs/GUIDE.md): setting up a new computer, using each page, fixing problems
+- [Cartoon story formulas](docs/STORY-FORMULA.md): the ways a cartoon script is written, with examples
 - [How it works](docs/HOW-IT-WORKS.md): engineering notes
 
 Only clone voices you have permission to use.

@@ -14,6 +14,8 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { HearNote, HearVoice } from "./HearVoice";
+import { MyVoiceAsk, MyVoiceButtons, type MyVoiceActions } from "./MyVoice.tsx";
 import { getTuner, type TunerCatalog } from "./engine.ts";
 import {
   chosen,
@@ -93,6 +95,9 @@ function watch(listener: () => void): () => void {
   };
 }
 
+// A voice can be added from outside this window, so coming back to it asks again.
+if (typeof window !== "undefined") window.addEventListener("focus", () => asked && void load());
+
 const snapshotNow = () => snapshot;
 
 /** The engine's voices, reads and masters, once they arrive. */
@@ -108,7 +113,8 @@ export function voiceChoices(catalog: TunerCatalog | undefined): Choice[] {
     blurb: v.blurb,
     group: v.group,
     variant: v.variant,
-    note: v.saved ? "yours" : undefined,
+    hear: v.key,
+    mine: v.saved,
   }));
 }
 
@@ -192,7 +198,29 @@ export interface ChoiceListProps {
   /** Take the keyboard when this list appears, for the filter. */
   grab?: boolean;
   onPick: (key: string) => void;
+  /** What can be done to the ones that are the person's own. */
+  mine?: MyVoiceActions;
 }
+
+const FOLDED = "pickFolded";
+function foldedBefore(): string[] {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(FOLDED) ?? "[]");
+    return Array.isArray(kept) ? kept.filter((one) => typeof one === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function keepFolded(groups: string[]): void {
+  try {
+    localStorage.setItem(FOLDED, JSON.stringify(groups));
+  } catch {
+    // Only open again next time.
+  }
+}
+
+/** The colour of each group's mark. One not named here has the page's own. */
+const KINDS: Record<string, string> = { Female: "female", Male: "male" };
 
 /**
  * One scrollable list of choices, with a filter once there are enough.
@@ -202,32 +230,45 @@ export interface ChoiceListProps {
  * "promo" over one called "premium" is guesswork, and picking between
  * "Retail-ad energy" and "Calm, low and deliberate" is a decision.
  */
-export function ChoiceList({ value, choices, why, grab, onPick }: ChoiceListProps) {
+export function ChoiceList({ value, choices, why, grab, onPick, mine }: ChoiceListProps) {
   const [query, setQuery] = useState("");
+  /** The groups folded away, as they were left last time. */
+  const [folded, setFolded] = useState(foldedBefore);
+  /** The one being renamed or deleted. */
+  const [asking, setAsking] = useState<{ key: string; what: "rename" | "delete" } | null>(null);
   // What the arrows are on, which is not the choice until Enter is pressed.
   const [cursor, setCursor] = useState(value);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
+  const arrived = choices.length > 0;
   useEffect(() => {
-    setQuery("");
-    setCursor(value);
     if (grab) search.current?.focus();
     // Scrolled to the one already chosen, which is otherwise the one thing
     // you cannot see: nine reads do not fit, and the chosen one was as
     // likely as not below the fold when the list opened.
-    const here = list.current?.querySelector(".pick-row.chosen");
-    here?.scrollIntoView({ block: "center" });
-    // Re-running when the list changes is the point: the dialog keeps one
-    // list mounted per tab, so switching tabs has to reset the filter.
-  }, [choices, value, grab]);
+    list.current?.querySelector(".pick-row.chosen")?.scrollIntoView({ block: "center" });
+    // Once, when there is a list. Not when one of them is picked, renamed or
+    // deleted: the reader is looking at that row, and it must not move away.
+    // Each tab has a list of its own, so switching still starts afresh.
+  }, [arrived, grab]);
+  useEffect(() => setCursor(value), [value]);
 
   const shown = filtered(choices, query);
+  const shut = (group: string) => !query.trim() && folded.includes(group);
+  const fold = (group: string, header: HTMLElement) => {
+    const next = folded.includes(group) ? folded.filter((one) => one !== group) : [...folded, group];
+    setFolded(next);
+    setAsking(null);
+    keepFolded(next);
+    // Folded from half way down, its title would be left somewhere above.
+    requestAnimationFrame(() => header.closest(".pick-group")?.scrollIntoView({ block: "nearest" }));
+  };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setCursor(moveBy(shown, cursor, event.key === "ArrowDown" ? 1 : -1));
+      setCursor(moveBy(shown.filter((one) => !shut(one.group ?? "")), cursor, event.key === "ArrowDown" ? 1 : -1));
     } else if (event.key === "Enter") {
       event.preventDefault();
       // Enter on a filter that matched one thing takes that thing, which is
@@ -258,30 +299,57 @@ export function ChoiceList({ value, choices, why, grab, onPick }: ChoiceListProp
           </p>
         ) : (
           groupsOf(shown).map((group) => (
-            <div key={group || "_"} className="pick-group">
-              {group ? <h4>{group}</h4> : null}
-              {inGroup(shown, group).map((one) => (
-                <button
-                  key={one.key || "_none"}
-                  type="button"
-                  className={
-                    one.key === value
-                      ? "pick-row chosen"
-                      : one.key === cursor
-                        ? "pick-row at"
-                        : "pick-row"
-                  }
-                  onMouseEnter={() => setCursor(one.key)}
-                  onClick={() => onPick(one.key)}
-                >
-                  <span className="pick-row-main">
-                    <strong>{one.variant ?? one.label}</strong>
-                    {one.blurb ? <small>{one.blurb}</small> : null}
-                  </span>
-                  {one.note ? <em className="pick-tag">{one.note}</em> : null}
-                  {one.key === value ? <em className="pick-tick">✓</em> : null}
-                </button>
-              ))}
+            <div key={group || "_"} className={shut(group) ? "pick-group shut" : "pick-group"}>
+              {group ? (
+                <h4>
+                  <button
+                    type="button"
+                    aria-expanded={!shut(group)}
+                    // Enter folds it, and does not pick the row the arrows are on.
+                    onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.stopPropagation()}
+                    // While a word is typed, every group with a match is open.
+                    disabled={!!query.trim()}
+                    onClick={(e) => fold(group, e.currentTarget)}
+                  >
+                    <i className={`pick-kind ${KINDS[group] ?? ""}`} aria-hidden="true" />
+                    <span>{group}</span>
+                    {shut(group) && inGroup(shown, group).some((one) => one.key === value) ? (
+                      <em>✓ {chosen(shown, value)?.variant ?? chosen(shown, value)?.label}</em>
+                    ) : null}
+                    <b aria-label={`${inGroup(shown, group).length} in this group`}>{inGroup(shown, group).length}</b>
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2l4 4 4-4" /></svg>
+                  </button>
+                </h4>
+              ) : null}
+              {(shut(group) ? [] : inGroup(shown, group)).map((one) => {
+                const own = !!mine && !!one.mine;
+                if (own && asking?.key === one.key)
+                  return (
+                    <MyVoiceAsk
+                      key={one.key} what={asking.what} voice={one.key} name={one.variant ?? one.label}
+                      chosen={one.key === value} actions={mine} onDone={() => setAsking(null)}
+                    />
+                  );
+                return (
+                  <div key={one.key || "_none"} className={`dd-row${one.hear ? " heard" : ""}${own ? " own-voice" : ""}`}>
+                    <button
+                      type="button"
+                      className={one.key === value ? "pick-row chosen" : one.key === cursor ? "pick-row at" : "pick-row"}
+                      onMouseEnter={() => setCursor(one.key)}
+                      onClick={() => onPick(one.key)}
+                    >
+                      <span className="pick-row-main">
+                        <strong>{one.variant ?? one.label}</strong>
+                        <HearNote voice={one.hear}>{one.blurb}</HearNote>
+                      </span>
+                      {one.note ? <em className="pick-tag">{one.note}</em> : null}
+                      {one.key === value ? <em className="pick-tick">✓</em> : null}
+                    </button>
+                    {one.hear ? <HearVoice voice={one.hear} name={one.label} /> : null}
+                    {own ? <MyVoiceButtons name={one.label} onAsk={(what) => setAsking({ key: one.key, what })} /> : null}
+                  </div>
+                );
+              })}
             </div>
           ))
         )}

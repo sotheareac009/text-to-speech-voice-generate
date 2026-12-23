@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "build:windows": "tauri build",
-    "test": "node src/shortsApi.test.mts && node src/clock.test.mts && node src/choices.test.mts && node src/voiceSettings.test.mts && node src/youtube.test.mts"
+    "test": "node src/shortsApi.test.mts && node src/clock.test.mts && node src/choices.test.mts && node src/voiceSettings.test.mts && node src/youtube.test.mts && node src/logSteps.test.mts && node src/jobs.test.mts && node src/languages.test.mts && node src/castVoices.test.mts && node src/storyText.test.mts && node src/ideaHistory.test.mts && node src/madeIdeas.test.mts && node src/filmKind.test.mts"
   },
   "dependencies": {
     "react": "^19.1.0",

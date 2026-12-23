@@ -30,23 +30,34 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { castPlayers, castVoices, leadOf, nameFor, ownNarrator, partsOf, ROLES, sharing, slotFor, voicesToSend, withoutNames } from "./castVoices.ts";
+import { LANGUAGES, offered } from "./languages.ts";
 import { Block } from "./Block";
-import { CastDialog } from "./CastDialog";
-import { CastFull, FullIcon } from "./CastFull";
+import { CastList } from "./CastList";
+import { FormulaDialog, type Written } from "./FormulaDialog";
+import { IdeaFinder, type IdeasWanted, type Use } from "./IdeaFinder";
+import { noteChange, plainIdea, withMade, type Changed } from "./madeIdeas.ts";
+import { EditIcon } from "./CastFull";
+import { PlaysDialog } from "./PlaysDialog";
+import { CreateCastDialog } from "./CreateCastDialog";
+import { CastFull } from "./CastFull";
+import { CostDetail, CostGauge, CostToggle, inTokens, VOICE_FREE } from "./Cost";
+import { Pager } from "./Pager";
+import { PAGE_ROWS, useEnginePages } from "./usePaged";
 import { Publish } from "./Publish";
 import { SaveFolder } from "./SaveFolder";
 import { Sheet } from "./Sheet";
-import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
+import { VoiceRow, useVoiceChoices, useVoiceSettings } from "./VoiceDialog";
 import { cartoonForYoutube, sameList } from "./youtube";
 import {
   cartoonPath,
   cartoonUrl,
-  castImage,
+  searchCast,
+  searchVoices,
   deleteCartoon,
   deleteCast,
   discardCartoon,
   discardCartoonBatch,
-  eventsUrl,
   getAllowance,
   getCartoons,
   getCast,
@@ -56,22 +67,35 @@ import {
   resumeCartoon,
   resumeCartoonBatch,
   setAutoResume,
+  type Formula,
+  type OwnFormula,
+  deleteFormula,
+  getFormulas,
+  saveFormula,
+  suggestFormula,
+  findIdeas,
+  getIdeasMade,
+  type Idea,
   startCartoon,
   startCartoonBatch,
   previewCharacter,
+  makeCartoonWide,
   writeCartoonScript,
   type CartoonItem,
   type CastEntry,
   type MusicLevel,
+  type Shape,
   type Spent,
-  type SpentStep,
   type UnfinishedBatch,
   type UnfinishedCartoon,
 } from "./shortsApi";
+import { Dropdown } from "./Dropdown";
+import { StepLog } from "./StepLog";
+import { begin, follow } from "./jobs.ts";
+import { inWords, keptIn, KindContext, lengthSaid, OVERSHOOT, TOON, useKind, type FilmKind } from "./filmKind.ts";
 
 /** The same list the other pages offer, in the same order. Khmer first: it is
  *  what this studio is for, and it is what a blank choice means. */
-const LANGUAGES = ["Khmer", "English", "Thai", "Vietnamese", "French", "Chinese"];
 
 /**
  * The channel's standing character, when the box is left empty.
@@ -85,49 +109,6 @@ const DEFAULT_CHARACTER = "Pu Mao (ពូម៉ៅ)";
 
 /** Words a second, spoken — the same figure the engine sizes a script by. */
 const WORDS_PER_SECOND = 3.7;
-
-/** The lengths worth offering. Under fifteen there is no room for a twist. */
-const LENGTHS = [15, 20, 25, 30, 45, 60, 75, 90];
-
-/*
- * How long this will actually take, measured rather than guessed.
- *
- * Across six finished films on this machine the frames came out at between
- * 36 and 54 a minute, and everything that is not a frame — the plan, the
- * world, the still checks, the sound, the encode — came to roughly half an
- * hour whatever the length. Those two numbers are what make a ninety-second
- * film a different proposition from a twenty-second one, and the page said
- * "an hour or more" to both until the longer lengths existed.
- */
-const FRAMES_A_MINUTE = 45;
-const OVERHEAD_MINUTES = 25;
-/** Films land a little longer than they were asked for: 1.08x to 1.13x so far. */
-const OVERSHOOT = 1.1;
-
-/** What one film of this length costs, in minutes, frames and overhead both. */
-const minutesFor = (seconds: number) =>
-  (seconds * OVERSHOOT * 30) / FRAMES_A_MINUTE + OVERHEAD_MINUTES;
-
-function inWords(minutes: number): string {
-  const rounded = Math.round(minutes / 5) * 5;
-  if (rounded < 60) return `about ${rounded} minutes`;
-  const hours = Math.floor(rounded / 60);
-  const rest = rounded % 60;
-  const name = hours === 1 ? "an hour" : `${hours} hours`;
-  return rest ? `about ${name} and ${rest} minutes` : `about ${name}`;
-}
-
-const howLong = (seconds: number) => inWords(minutesFor(seconds));
-
-/**
- * What a whole list costs.
- *
- * Not `howLong(seconds * count)`, which was the first thing this said and was
- * wrong by hours: the half-hour of planning a world, checking stills, making
- * the sound and encoding is paid once *per film*, not once for the list. Five
- * twenty-five-second films are not one film of two minutes five.
- */
-const howLongAll = (seconds: number, count: number) => inWords(count * minutesFor(seconds));
 
 /**
  * How loud the music and effects sit under the narration.
@@ -166,6 +147,65 @@ const CAPTION_PLACES: { key: "off" | "bottom" | "middle"; label: string; note: s
   },
 ];
 
+/** Whose way the story is told. */
+interface Told {
+  key: Formula;
+  label: string;
+  short: string;
+  note: string;
+  /** The formula itself, for one somebody wrote. */
+  own?: OwnFormula;
+}
+const FORMULAS: Told[] = [
+  {
+    key: "character",
+    label: "Main character",
+    short: "Doubted, then proved right",
+    note: "Your main character stays calm while other people doubt or laugh, and turns out to be right.",
+  },
+  {
+    key: "skill",
+    label: "Raw skill",
+    short: "New people in every story",
+    note: "Each story gets its own people, so there is no Character to choose.",
+  },
+  {
+    key: "test",
+    label: "Test",
+    short: "Everybody talks",
+    note: "Like Main character, but the people talk in the story, each in their own voice.",
+  },
+];
+
+/** One somebody wrote, to stand in the same list. */
+const toldBy = (own: OwnFormula): Told => ({
+  key: "own",
+  label: own.name,
+  short: own.people.map((one) => nameFor(one.name)).join(", ") || "Your own formula",
+  note: own.people.length
+    ? `Your own. With ${own.people.map((one) => nameFor(one.name)).join(", ")}.`
+    : "Your own. Only the main character and the narrator talk.",
+  own,
+});
+
+const formulaFor = (key: string | undefined, own?: OwnFormula | null): Told =>
+  key === "own" && own ? toldBy(own) : (FORMULAS.find((one) => one.key === key) ?? FORMULAS[0]);
+
+/** Whether people talk in it, each with a voice to choose. */
+const talks = (one: Told) => one.key === "test" || one.key === "own";
+
+/** The picture's shape, or both of them. */
+const SHAPES: { key: string; label: string; shapes: Shape[]; note: string }[] = [
+  { key: "tall", label: "9:16", shapes: ["tall"], note: "Upright, for TikTok, Shorts and Reels." },
+  { key: "wide", label: "16:9", shapes: ["wide"], note: "Wide, for normal YouTube videos, Facebook and TV." },
+  {
+    key: "both",
+    label: "Both",
+    shapes: ["tall", "wide"],
+    note: "Made in 9:16, then the same film drawn again in 16:9. The second one uses no Claude tokens and takes minutes.",
+  },
+];
+
 const countWords = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
 /**
@@ -199,7 +239,8 @@ const countSentences = (text: string) =>
  * wrong guess beside "25 seconds" reads as the engine being confused about
  * the film it is making.
  */
-function sizeOf(text: string, asked: number): string {
+function sizeOf(script: string, asked: number): string {
+  const text = withoutNames(script);
   const shots = countSentences(text);
   const shotsSaid = `${shots} sentence${shots === 1 ? "" : "s"}, one shot each`;
   if (inKhmer(text)) return `${shotsSaid} — the voice decides the exact length as it speaks it`;
@@ -214,9 +255,10 @@ function sizeOf(text: string, asked: number): string {
 
 /** This page's own settings, kept apart from every other page's. */
 function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
+  const kind = useKind();
   const [value, setValue] = useState<T>(() => {
     try {
-      const saved = localStorage.getItem(`cartoon.${key}`);
+      const saved = keptIn(kind, key);
       return saved === null ? fallback : (JSON.parse(saved) as T);
     } catch {
       return fallback;
@@ -227,7 +269,7 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
     (next: T) => {
       setValue(next);
       try {
-        localStorage.setItem(`cartoon.${key}`, JSON.stringify(next));
+        localStorage.setItem(`${kind.page}.${key}`, JSON.stringify(next));
       } catch {
         /* a private window: the setting just will not last */
       }
@@ -242,9 +284,9 @@ function useKept<T>(key: string, fallback: T): [T, (value: T) => void] {
  * first entry means a choice made before this existed survives, instead of
  * quietly reverting to Khmer for somebody who had chosen English.
  */
-function firstLanguages(): string[] {
+function firstLanguages(kind: FilmKind): string[] {
   try {
-    const before = localStorage.getItem("cartoon.language");
+    const before = keptIn(kind, "language");
     if (before !== null) {
       const one = JSON.parse(before) as string;
       if (typeof one === "string" && one.trim()) return [one];
@@ -254,10 +296,6 @@ function firstLanguages(): string[] {
   }
   return [LANGUAGES[0]];
 }
-
-/** Tokens as somebody says them: 3.4M, 812k, 420. */
-const inTokens = (n: number) =>
-  n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n));
 
 /**
  * What a film cost, in one line.
@@ -280,119 +318,6 @@ function costSaid(spent: Spent | undefined): string {
 /** How many films like this one fit in a single window. */
 const fitInAWindow = (spent: Spent | undefined) =>
   spent?.percent && spent.percent > 0 && !spent.spannedReset ? Math.floor(100 / spent.percent) : 0;
-
-/**
- * The same cost, to be read at a glance: a ring filled to the share of one
- * five-hour session, coloured by how heavy that is.
- *
- * A film that ran past a reset has no share to fill a ring with, so it gets a
- * ring in two halves and the words — never a made-up number.
- */
-function CostGauge({ spent }: { spent: Spent }) {
-  const tokens = `${inTokens(spent.inTokens + spent.outTokens)} tokens`;
-  const share = spent.spannedReset ? undefined : spent.percent;
-  const level = share === undefined ? "none" : share < 34 ? "light" : share < 67 ? "medium" : "heavy";
-  const said =
-    share === undefined ? "" : share < 1 ? "Under 1%" : `${Math.round(share)}%`;
-  const title =
-    share !== undefined
-      ? `While this was being made, ${said} of one 5-hour Claude session was used. ` +
-        "Anything else using Claude at the same time is counted in that too."
-      : spent.spannedReset
-        ? "The 5-hour limit reset while this was being made, so it used part of more than one session."
-        : "How much of a session this used could not be measured.";
-  return (
-    <span className={`cost ${level}`} title={title}>
-      {(share !== undefined || spent.spannedReset) && (
-        <svg viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
-          <circle className="cost-track" cx="18" cy="18" r="14.5" pathLength={100} />
-          <circle
-            className="cost-fill"
-            cx="18"
-            cy="18"
-            r="14.5"
-            pathLength={100}
-            strokeDasharray={
-              share === undefined ? "38 12" : `${Math.max(3, Math.min(100, share))} 100`
-            }
-          />
-        </svg>
-      )}
-      <span className="cost-text">
-        {share !== undefined ? (
-          <strong>
-            {said} <i>of a session</i>
-          </strong>
-        ) : spent.spannedReset ? (
-          <strong>Across 2+ sessions</strong>
-        ) : null}
-        <span>{tokens}</span>
-      </span>
-    </span>
-  );
-}
-
-/** What each step is called, and what is in it. */
-const STEP_SAID: Record<SpentStep["key"], [name: string, what: string]> = {
-  plan: ["Planning", "Reading the script and tools, planning the shots"],
-  build: ["Drawing characters and scenes", "Writing the world, the cast and their movement"],
-  check: ["Checking test pictures", "Looking at sample frames for mistakes"],
-  frames: ["Rendering the frames", "Starting the render and waiting on it"],
-  sound: ["Music and sound effects", "Writing and mixing the sound under the voice"],
-  finish: ["Putting the film together", "Encoding and the last check"],
-  other: ["Earlier attempts", "Counted, but the record of which step is gone"],
-};
-
-/**
- * Where a film's tokens went, one line a step.
- *
- * The voice is listed at nought because it is the step people expect to find
- * here: it is made on this computer and takes no Claude at all.
- */
-function CostDetail({ spent, id }: { spent: Spent; id: string }) {
-  const total = spent.inTokens + spent.outTokens;
-  const rows = [
-    { key: "voice", name: "Voice", what: "Spoken on this computer, no Claude tokens", tokens: 0, turns: 0 },
-    ...(spent.steps ?? []).map((s) => ({
-      key: s.key as string,
-      name: STEP_SAID[s.key]?.[0] ?? s.key,
-      what: STEP_SAID[s.key]?.[1] ?? "",
-      tokens: s.inTokens + s.outTokens,
-      turns: s.turns,
-    })),
-  ];
-  const most = Math.max(1, ...rows.map((r) => r.tokens));
-  return (
-    <div className="cost-detail" id={id}>
-      <ul>
-        {rows.map((r) => {
-          const share = total ? (r.tokens / total) * 100 : 0;
-          return (
-            <li key={r.key}>
-              <span className="cost-step">
-                <strong>{r.name}</strong>
-                <span>{r.what}</span>
-              </span>
-              <span className="cost-bar" aria-hidden="true">
-                <i style={{ width: `${(r.tokens / most) * 100}%` }} />
-              </span>
-              <span className="cost-num" title={`${r.tokens.toLocaleString()} tokens over ${r.turns} replies`}>
-                <strong>{inTokens(r.tokens)}</strong>
-                <span>{share > 0 && share < 1 ? "<1%" : `${Math.round(share)}%`}</span>
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-      <p>
-        {spent.reread
-          ? `${inTokens(spent.reread)} of the ${inTokens(total)} is Claude re-reading its own work, which it does before every reply. It wrote ${inTokens(spent.outTokens)} new tokens. `
-          : ""}
-        Writing the script and translating are not counted here.
-      </p>
-    </div>
-  );
-}
 
 /** A time, with the day on it only when it is not today. */
 function when(ms: number): string {
@@ -433,7 +358,20 @@ interface Draft {
   idea: string;
   title: string;
   script: string;
+  /** How the script was told when it was written. */
+  formula?: Formula;
+  /** That formula as it was then, when somebody wrote it. */
+  own?: OwnFormula;
+  /** What the script calls the page's main character. */
+  lead?: string;
+  /** The idea from AI it started as. */
+  from?: string;
+  /** Wanted again, though there is a film of it. */
+  again?: boolean;
 }
+
+/** "Make again" is for one time: used, it is an idea that is made already. */
+const onceMore = ({ again: _used, ...one }: Draft): Draft => one;
 
 const emptyDraft = (): Draft => ({ idea: "", title: "", script: "" });
 
@@ -447,9 +385,9 @@ const realDrafts = (drafts: Draft[]) => drafts.filter((one) => one.idea.trim());
  * back as rows means ideas typed before this existed are still there rather
  * than silently thrown away by a new setting name.
  */
-function firstDrafts(): Draft[] {
+function firstDrafts(kind: FilmKind): Draft[] {
   try {
-    const before = localStorage.getItem("cartoon.ideas");
+    const before = keptIn(kind, "ideas");
     if (before !== null) {
       const text = JSON.parse(before) as string;
       const rows = String(text ?? "")
@@ -481,6 +419,15 @@ function untilWhen(ms: number, from: number): string {
   return rest ? `in ${hours}h ${rest}m` : `in ${hours} hour${hours > 1 ? "s" : ""}`;
 }
 
+const WIDEN =
+  "The same film, drawn again wide. The script, voice, music and sounds stay as they are, and it uses no Claude tokens.";
+
+/** What a version's tab says: its language, and its shape when there are two. */
+function nameOf(one: CartoonItem, all: CartoonItem[]): string {
+  const shapes = new Set(all.map((other) => other.shape ?? "tall"));
+  return [one.language ?? "?", shapes.size > 1 && (one.shape === "wide" ? "16:9" : "9:16")].filter(Boolean).join(" · ");
+}
+
 /** The languages of an unfinished film that are still to make. */
 const stillToMake = (item: UnfinishedCartoon) =>
   item.extras.filter((name) => !item.done.includes(name));
@@ -494,7 +441,9 @@ const stillToMake = (item: UnfinishedCartoon) =>
  */
 function survived(item: UnfinishedCartoon): string {
   const bits: string[] = [];
-  if (item.stage === "animation") {
+  if (item.voiced === false) {
+    bits.push("the lines already spoken are kept, the rest are still to say");
+  } else if (item.stage === "animation") {
     bits.push(
       item.drawn
         ? `${item.drawn.toLocaleString()} of ${item.frames.toLocaleString()} frames drawn`
@@ -511,40 +460,112 @@ function survived(item: UnfinishedCartoon): string {
   return bits.join(" · ");
 }
 
-export default function Cartoon() {
+/**
+ * What is in the window for a new character: `found` is what was seen in the
+ * picture, and `typed` the words that were there before it was looked at.
+ */
+const NOBODY_YET = { name: "", words: "", picture: "", found: "", typed: "" };
+
+/** The Cartoon page, and the 2D animation page: the same steps, drawn another way. */
+export default function Cartoon({ kind = TOON }: { kind?: FilmKind }) {
+  return (
+    <KindContext.Provider value={kind}>
+      <Films />
+    </KindContext.Provider>
+  );
+}
+
+function Films() {
+  const kind = useKind();
+  const flat = kind.style === "cutout";
+  const { style, picture: castImage } = kind;
+  const howLong = (length: number) => inWords(kind.minutes(length));
+  // Not one film of the whole length: what is not a frame is paid once per film.
+  const howLongAll = (length: number, count: number) => inWords(count * kind.minutes(length));
   const { voice, read, energy, master, pace } = useVoiceSettings();
 
   const [idea, setIdea] = useKept("idea", "");
   /** One film from one idea, or a list of ideas and a film for each. */
   const [several, setSeveral] = useKept("several", false);
-  const [drafts, setDrafts] = useKept<Draft[]>("drafts", firstDrafts());
+  const [drafts, setDrafts] = useKept<Draft[]>("drafts", firstDrafts(kind));
   /** Which script is being read, when there is more than one. */
   const [tab, setTab] = useState(0);
   /** Which of them is being written, so a long wait says where it is. */
   const [writeAt, setWriteAt] = useState(0);
+  const [writeOf, setWriteOf] = useState(0);
   const [character, setCharacter] = useKept("character", "");
   const [appearance, setAppearance] = useKept("appearance", "");
   /** The drawing picked from the list. Empty means whoever the words give. */
   const [cast, setCast] = useKept("cast", "");
   /** Everybody drawn so far. Null until the engine has said. */
   const [people, setPeople] = useState<CastEntry[] | null>(null);
-  /** Whether the list of them is open. */
-  const [casting, setCasting] = useState(false);
-  const closeCast = useCallback(() => setCasting(false), []);
+  /** Whether the list of them is unfolded in the dialog. */
+  const [listOpen, setListOpen] = useKept("castListOpen", true);
+  /** Whether a new one is being described, over the character's settings. */
+  const [creating, setCreating] = useState(false);
+  const closeCreate = useCallback(() => setCreating(false), []);
+  /** The character clicked in the list, waiting to be told who they play. */
+  const [casting, setCasting] = useState<{ one: CastEntry | null } | null>(null);
+  const closeCasting = useCallback(() => setCasting(null), []);
+  /** What is typed for the new one. Not the film's character until it is drawn. */
+  const [fresh, setFresh] = useState(NOBODY_YET);
+  /** The one that was drawn from it, to show in the same dialog. */
+  const [madeCast, setMadeCast] = useState("");
   /** Whether the previewed character fills the window. */
   const [big, setBig] = useState(false);
   const closeBig = useCallback(() => setBig(false), []);
   /** Whether a character is being drawn. */
   const [drawing, setDrawing] = useState(false);
   const [seenError, setSeenError] = useState("");
-  const [seconds, setSeconds] = useKept("seconds", 25);
-  const [langs, setLangs] = useKept<string[]>("langs", firstLanguages());
+  const [seconds, setSeconds] = useKept("seconds", flat ? 30 : 25);
+  const [keptLangs, setLangs] = useKept<string[]>("langs", firstLanguages(kind));
+  const langs = offered(keptLangs);
   const [music, setMusic] = useKept<MusicLevel>("music", "normal");
   const [captions, setCaptions] = useKept("captions", true);
   const [captionsAt, setCaptionsAt] = useKept<"bottom" | "middle">("captionsAt", "bottom");
+  const [shape, setShape] = useKept("shape", "tall");
+  const [formula, setFormula] = useKept<string>("formula", "character");
+  /** How the script on the page was told, which is how its film has to be drawn. */
+  const [scriptTold, setScriptTold] = useKept<string>("scriptTold", "character");
+  const [scriptOwn, setScriptOwn] = useKept<OwnFormula | null>("scriptOwn", null);
+  /** The ones somebody wrote. Kept here too, so the chosen one is known before the engine answers. */
+  const [owns, setOwns] = useKept<OwnFormula[]>("ownFormulas", []);
+  /** Why they cannot be used just now. */
+  const [ownsError, setOwnsError] = useState("");
+  /** The formula being written, or changed. */
+  const [forming, setForming] = useState<{ was?: OwnFormula } | null>(null);
+  const closeForming = useCallback(() => setForming(null), []);
+  /** Names typed for the main character: by formula for one with its own, and `page` for the rest. */
+  const [leadNames, setLeadNames] = useKept<Record<string, string>>("leadNames", {});
+  /** A formula with the name typed under Character. The saved one is not changed. */
+  const named = (own: OwnFormula): OwnFormula =>
+    own.mainName && leadNames[own.id]?.trim() ? { ...own, mainName: leadNames[own.id].trim() } : own;
+  const found = owns.find((one) => one.id === formula);
+  const mine = found && named(found);
+  const told = mine ? toldBy(mine) : formulaFor(formula);
   const [saveTo, setSaveTo] = useKept("saveTo", "");
   const [title, setTitle] = useKept("title", "");
   const [script, setScript] = useKept("script", "");
+  /** What that script calls the page's main character. */
+  const [scriptLead, setScriptLead] = useKept("scriptLead", "");
+  /** The idea from AI that is in the box, to mark it once it is a film. */
+  const [ideaFrom, setIdeaFrom] = useKept("ideaFrom", "");
+  const [madeIdeas, setMadeIdeas] = useKept<string[]>("madeIdeas", []);
+  const [changedIdeas, setChangedIdeas] = useKept<Changed>("changedIdeas", {});
+  /** As they are now, for an answer that comes later. */
+  const ideasNow = useRef({ madeIdeas, changedIdeas });
+  ideasNow.current = { madeIdeas, changedIdeas };
+  const madeSet = new Set(madeIdeas);
+  const isMade = (one: string) => madeSet.has(plainIdea(one));
+  const readMade = useCallback(() => {
+    getIdeasMade(style)
+      .then((films) => {
+        const { madeIdeas: known, changedIdeas: changed } = ideasNow.current;
+        const next = withMade(known, films, changed);
+        if (next.join("\n") !== known.join("\n")) setMadeIdeas(next);
+      })
+      .catch(() => {});
+  }, [style]);
 
   const [writing, setWriting] = useState(false);
   const [running, setRunning] = useState(false);
@@ -553,7 +574,13 @@ export default function Cartoon() {
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
   const [made, setMade] = useState<CartoonItem | null>(null);
-  const [items, setItems] = useState<CartoonItem[]>([]);
+  /** One page of the films made here; the engine holds the rest. */
+  const filmPage = useEnginePages(
+    (page) => getCartoons(page, PAGE_ROWS, made?.id, style),
+    (e) => setError(e.message),
+  );
+  const items = filmPage.got?.items ?? [];
+  const refreshFilms = filmPage.refresh;
   /** Set when the last run was put down on purpose, rather than going wrong. */
   const [restingNote, setRestingNote] = useState("");
 
@@ -580,17 +607,22 @@ export default function Cartoon() {
   const logRef = useRef<HTMLPreElement>(null);
 
   const refresh = useCallback(() => {
-    getCartoons()
-      .then((got) => setItems(got.items))
-      .catch((e: Error) => setError(e.message));
+    void refreshFilms();
+    readMade();
     // Asked for every time the library is: a run that just ended badly has
     // left one of these behind, and it is the first thing worth seeing.
     // Read every time the library is: a job that just ended moved it, and it
     // is the number that decides whether to start another hour of drawing.
     getAllowance().then(setAllowance).catch(() => {});
     // A film that finished may have added the character it designed.
-    getCast().then(setPeople).catch(() => {});
-    getUnfinishedCartoons()
+    getCast(style).then(setPeople).catch(() => {});
+    getFormulas()
+      .then((got) => {
+        setOwns(got);
+        setOwnsError("");
+      })
+      .catch((e: Error) => setOwnsError(e.message));
+    getUnfinishedCartoons(style)
       .then((got) => {
         setOpen(got.items);
         setLists(got.batches);
@@ -602,6 +634,20 @@ export default function Cartoon() {
       });
   }, []);
   useEffect(refresh, [refresh]);
+  // A character can be added without this page: read again on coming back to
+  // the window, and each time the list is opened.
+  const readPeople = useCallback(() => {
+    getCast(style).then(setPeople).catch(() => {});
+  }, [style]);
+  useEffect(() => {
+    window.addEventListener("focus", readPeople);
+    return () => window.removeEventListener("focus", readPeople);
+  }, [readPeople]);
+  // Opening a film asks which others came from its list, wherever they are.
+  const openId = made?.id;
+  useEffect(() => {
+    if (openId) void refreshFilms();
+  }, [openId, refreshFilms]);
 
   // A clock, so a job that takes forty minutes visibly takes forty minutes.
   useEffect(() => {
@@ -642,6 +688,9 @@ export default function Cartoon() {
    * first decides which one gets a picture cut to it exactly.
    */
   const spokenIn = langs[0] ?? LANGUAGES[0];
+  const picture = SHAPES.find((one) => one.key === shape) ?? SHAPES[0];
+  /** How many videos come out of one idea. */
+  const videosEach = langs.length * picture.shapes.length;
   /** Off, or the place the words go: one choice across three chips. */
   const chosenPlace = captions ? captionsAt : "off";
   const captionPlace = captions ? `captions ${captionsAt}` : "no captions";
@@ -682,10 +731,11 @@ export default function Cartoon() {
 
   /** The list the open cartoon was made in, and whether to publish all of it. */
   const [wholeList, setWholeList] = useState(false);
-  const list = made ? sameList(items.find((one) => one.id === made.id) ?? made, items) : [];
+  const listMates = filmPage.got?.sameList ?? [];
+  const list = made ? sameList(listMates.find((one) => one.id === made.id) ?? made, listMates) : [];
   const toPublish = (wholeList && list.length > 1 ? list : made ? [made] : [])
     .flatMap((one) => [one, ...(one.also ?? [])])
-    .map((one) => cartoonForYoutube(one, DEFAULT_CHARACTER));
+    .map((one) => cartoonForYoutube(one, DEFAULT_CHARACTER, flat ? "2D Animation" : undefined));
 
   /**
    * What the most recent film actually cost, for sizing the next one.
@@ -695,8 +745,7 @@ export default function Cartoon() {
    * against twenty-five, a crowded world against an empty one. The newest one
    * with a figure on it is the closest thing to a forecast there is.
    */
-  const lastCost = items.find((one) => one.spent?.percent !== undefined && !one.spent.spannedReset)
-    ?.spent;
+  const lastCost = filmPage.got?.lastSpent;
   /** How many more films like that one the rest of the window would hold. */
   const roomLeft =
     allowance.used !== null && lastCost?.percent
@@ -713,8 +762,11 @@ export default function Cartoon() {
     open.some((item) => item.stopped?.why === "paused") ||
     lists.some((list) => list.stopped?.why === "paused");
 
+  /** A row that is a film already, and not wanted again. */
+  const finished = (one: Draft) => !one.again && isMade(one.idea);
   /** The rows that are films, as the engine will read them. */
-  const ideaList = realDrafts(drafts);
+  const ideaList = realDrafts(drafts).filter((one) => !finished(one));
+  const finishedCount = realDrafts(drafts).length - ideaList.length;
   /** How many of them have a script read and ready. */
   const written = ideaList.filter((one) => one.script.trim()).length;
   /** The row whose script is open in the tabs below. */
@@ -731,31 +783,137 @@ export default function Cartoon() {
     }
   }
 
-  const wordsNow = useRef(appearance);
-  wordsNow.current = appearance;
   const tidy = (words: string) => words.replace(/[`\s]+/g, " ").trim().toLowerCase();
 
   /**
    * Which tile is lit: the one picked, or else the one the words would give,
    * which is the latest drawn from them.
    */
-  const chosen =
-    people?.find((one) => one.id === cast)?.id ??
-    (tidy(appearance) ? people?.find((one) => tidy(one.appearance) === tidy(appearance))?.id : "usual");
+  const lookedLike = (words: string) => people?.find((one) => tidy(one.appearance) === tidy(words))?.id;
+  const pageChosen =
+    people?.find((one) => one.id === cast)?.id ?? (tidy(appearance) ? lookedLike(appearance) : "usual");
+  /** Who plays the others, for the ones somebody was picked for. */
+  const [keptPlayers, setKeptPlayers] = useKept<Record<string, string>>("castPlayers", {});
+  const players = castPlayers(keptPlayers, people, told.own);
+  /** A formula with a main character of its own does not use the page's. */
+  const ownLead = !!told.own?.mainName;
+  /** Who plays the main character in a formula: picked for it, or drawn from its words by an earlier film. */
+  const leadIn = (own: OwnFormula | undefined) =>
+    own?.mainName
+      ? castPlayers(keptPlayers, people, own).main || (own.mainLook ? lookedLike(own.mainLook) : undefined)
+      : pageChosen;
+  const chosen = leadIn(told.own);
   /**
    * Whether there is anybody new to draw. Words that match a drawing already
    * have one, and no words is the usual man; a name alone does not change him.
    */
   const undrawn = !chosen;
   const inUse = people?.find((one) => one.id === chosen);
-  const called = character.trim() || DEFAULT_CHARACTER;
+  /** The page's own main character, and the one this formula is about. */
+  const pageOwn = character.trim() || DEFAULT_CHARACTER;
+  const pageLead = leadNames.page?.trim() || character.trim();
+  const pageCalled = pageLead || DEFAULT_CHARACTER;
+  const called = leadOf(told.own, pageCalled);
+  /** Where the typed name is kept, and who they are without it. Their voice stays under that. */
+  const leadSlot = ownLead && told.own ? told.own.id : "page";
+  const calledBefore = leadOf(found, pageOwn);
+  const nameLead = (name: string) => setLeadNames({ ...leadNames, [leadSlot]: name });
+  /** Whose voice each person has, in the formula where they talk. */
+  const [keptVoices, setKeptVoices] = useKept<Record<string, string>>("castVoices", {});
+  const allVoices = useVoiceChoices().voice;
+  const theirs = castVoices(keptVoices, allVoices, calledBefore, told.own);
+  /** The narrator of the formula where people talk: its own, or the app's voice. */
+  const narratorSlot = told.own?.id ?? "test";
+  const narrator = ownNarrator(keptVoices, allVoices, narratorSlot);
+  /** Everybody's voice and drawing in a formula, for the engine. */
+  const voicesIn = (own?: OwnFormula | null) => {
+    const teller = ownNarrator(keptVoices, allVoices, own?.id ?? "test");
+    return {
+      ...voicesToSend(
+        castVoices(keptVoices, allVoices, pageOwn, own ?? undefined),
+        allVoices,
+        castPlayers(keptPlayers, people, own ?? undefined),
+        own ?? undefined,
+      ),
+      ...(teller && { narrator: { key: teller } }),
+    };
+  };
+  /** The formula a script or a film is asked for with. */
+  const asked = (one: Told) => ({ formula: one.key, own: one.own, voices: voicesIn(one.own) });
+  /** An engine from before own formulas would quietly use another one, at the cost of a film. */
+  const ready = async (all: Told[]) => {
+    if (!all.some((one) => one.own)) return;
+    setOwns(await getFormulas());
+  };
+  /** The chosen formula as it is saved now: the page may hold an older copy. */
+  const latest = async (): Promise<Told> => {
+    if (!told.own) return told;
+    const got = await getFormulas();
+    setOwns(got);
+    const saved = got.find((one) => one.id === told.own?.id);
+    return saved ? toldBy(named(saved)) : told;
+  };
+  const voiceOptions = allVoices.map((one) => ({ key: one.key, label: one.label, note: one.group, hear: one.key }));
+  /** The same, for the ones the engine finds. */
+  const findVoices = async (text: string) =>
+    (await searchVoices(text)).map((one) => ({ key: one.key, label: one.label, note: one.group, hear: one.key }));
+  /** Everybody who can be picked to play somebody. */
+  const pickable = (list: CastEntry[], usual: boolean) => [
+    ...(usual
+      ? [{ key: "usual", label: DEFAULT_CHARACTER, note: "The usual look", picture: castImage("usual") }]
+      : []),
+    ...list.map((one) => ({
+      key: one.id,
+      label: one.name || "No name yet",
+      note: when(one.created),
+      picture: castImage(one.id),
+    })),
+  ];
+  const drawnPeople = pickable(people ?? [], true);
+  /** The same, for the ones the engine finds. */
+  const findPeople = async (text: string) => {
+    const got = await searchCast(text, style);
+    return pickable(got.items, got.usual);
+  };
+  /** What a drawing is called, by its id. */
+  const drawnName = (id: string) => drawnPeople.find((one) => one.key === id)?.label ?? "No name yet";
+  /** Everybody in the story, and who plays each now. */
+  const everybody = partsOf(told.own);
+  const parts = everybody.map(({ key, label, what }) => {
+    const main = key === "main";
+    const player = main ? (chosen ?? "") : players[key];
+    return {
+      key,
+      label: main ? "Main character" : label,
+      what: main ? "Who the story is about" : what,
+      player,
+      playedBy: player ? drawnName(player) : main ? `${nameFor(called)}, not drawn yet` : "Made for the story",
+    };
+  });
+  /** The same the other way round: who each drawing plays. */
+  const plays = parts.reduce<Record<string, string[]>>((by, { player, label }) => {
+    if (player) (by[player] ??= []).push(label);
+    return by;
+  }, {});
+  /** The people who are the same drawing, which nobody watching could tell apart. */
+  const alike = Object.values(
+    everybody.reduce<Record<string, string[]>>((by, { key, label }) => {
+      const id = key === "main" ? chosen : players[key];
+      if (id) (by[id] ??= []).push(key === "main" ? nameFor(called) : label);
+      return by;
+    }, {}),
+  ).filter((names) => names.length > 1);
+  const shared = sharing(theirs, narrator || voice, nameFor(called), told.own);
+  const voiceName = (key: string) => allVoices.find((one) => one.key === key)?.label ?? key;
+  /** Have a drawing play somebody in this formula. Empty is made for the story. */
+  const latestPlayers = useRef(keptPlayers);
+  latestPlayers.current = keptPlayers; // a drawing lands a minute after it was asked for
+  const setPlayer = (role: string, id: string) =>
+    setKeptPlayers({ ...latestPlayers.current, [slotFor(role, called, told.own)]: id });
+
   /** Put somebody from the list into the form. Null is the usual look. */
   function pick(one: CastEntry | null) {
-    // A name that came with somebody else goes when they do; a name that was
-    // typed for a drawing without one stays.
-    const borrowed = (people ?? []).some((other) => other.name && other.name === character.trim());
-    const name = one?.name || (borrowed ? "" : character);
-    setCharacter(name);
+    setCharacter(one?.name ?? "");
     setAppearance(one?.appearance ?? "");
     setCast(one?.id ?? "");
     setSeenError("");
@@ -765,11 +923,77 @@ export default function Cartoon() {
     setSeenError("");
     try {
       await deleteCast(one.id);
-      if (chosen === one.id) pick(null);
-      setPeople(await getCast());
+      if (pageChosen === one.id) pick(null);
+      setPeople(await getCast(style));
     } catch (e) {
       setSeenError((e as Error).message);
     }
+  }
+
+  /** The voices to open a formula with, by person. */
+  const voicesOf = (own: OwnFormula) => ({
+    ...castVoices(keptVoices, allVoices, pageOwn, own),
+    narrator: ownNarrator(keptVoices, allVoices, own.id),
+  });
+
+  /** Keep a formula, with everybody's voice, and use it if it is new. */
+  async function keepFormula({ formula: one, voices, idea: from }: Written) {
+    const saved = await saveFormula(one);
+    const { narrator: teller, ...rest } = voices;
+    setKeptVoices({
+      ...keptVoices,
+      [`narrator:${saved.id}`]: teller,
+      ...Object.fromEntries(Object.entries(rest).map(([who, key]) => [slotFor(who, called, saved), key])),
+    });
+    // Somebody removed takes who played them along, so a later person does not inherit it.
+    const was = one.id ? forming?.was : undefined;
+    const still = new Set(was?.people.filter((p) => saved.people.some((q) => q.key === p.key)).map((p) => slotFor(p.key, "", saved)));
+    // The main character is the same one while either their name or their look is.
+    if (was?.mainName && (was.mainName === saved.mainName || (was.mainLook && was.mainLook === saved.mainLook)))
+      still.add(slotFor("main", "", saved));
+    setKeptPlayers(
+      Object.fromEntries(Object.entries(keptPlayers).filter(([slot]) => !slot.startsWith(`${saved.id}:`) || still.has(slot))),
+    );
+    // A new name in the formula itself wins over one typed under Character before.
+    if (was && was.mainName !== saved.mainName) setLeadNames({ ...leadNames, [saved.id]: "" });
+    setOwns(one.id ? owns.map((other) => (other.id === saved.id ? saved : other)) : [...owns, saved]);
+    if (!one.id && !running && !writing) {
+      setFormula(saved.id);
+      // The idea it came from is the first one to try it on.
+      if (from && !several && !idea.trim()) setIdea(from);
+    }
+    setForming(null);
+  }
+
+  /** The formula in the list that is about to be deleted, and why it could not be. */
+  const [dropping, setDropping] = useState<{ id: string; busy?: boolean; why?: string } | null>(null);
+  // Escape answers the question, and only then closes the list.
+  useEffect(() => {
+    if (!dropping) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      if (!dropping.busy) setDropping(null);
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [dropping]);
+  async function dropListed(id: string) {
+    setDropping({ id, busy: true });
+    try {
+      await dropFormula(id);
+      setDropping(null);
+    } catch (e) {
+      setDropping({ id, why: (e as Error).message });
+    }
+  }
+
+  async function dropFormula(id = forming?.was?.id) {
+    if (!id) return;
+    await deleteFormula(id);
+    setOwns(owns.filter((one) => one.id !== id));
+    if (formula === id) setFormula("character");
+    setForming(null);
   }
 
   /** Whether it was saved, so the box stays open on what was typed if not. */
@@ -779,7 +1003,7 @@ export default function Cartoon() {
       const saved = await renameCast(one.id, name);
       setPeople((people ?? []).map((other) => (other.id === one.id ? saved : other)));
       // The one in use takes the new name into the form, unless another was typed there.
-      if (chosen === one.id && (!character.trim() || character.trim() === one.name)) setCharacter(saved.name);
+      if (pageChosen === one.id && (!character.trim() || character.trim() === one.name)) setCharacter(saved.name);
       return true;
     } catch (e) {
       setSeenError((e as Error).message);
@@ -787,56 +1011,224 @@ export default function Cartoon() {
     }
   }
 
-  async function look(again = false) {
-    const asked = appearance;
+  /** Open the dialog for a new one, on whatever is still unfinished in it. */
+  function describe() {
     setSeenError("");
+    if (!drawing) {
+      if (undrawn) 
+        setFresh({
+          ...(madeCast ? NOBODY_YET : fresh),
+          ...(ownLead ? { name: called, words: told.own?.mainLook ?? "" } : { name: pageLead, words: appearance }),
+        });
+      else if (madeCast) setFresh(NOBODY_YET);
+      setMadeCast("");
+    }
+    setCreating(true);
+  }
+
+  /** A picture to draw them from, or none. Words that came from the last picture go with it. */
+  function drawFrom(one: string) {
+    setSeenError("");
+    if (!one) return setFresh({ ...fresh, picture: "" });
+    setMadeCast("");
+    setFresh({ ...fresh, picture: one, words: fresh.found && fresh.words === fresh.found ? fresh.typed : fresh.words, found: "" });
+  }
+
+  /** Draw somebody new and use them. Words drawn before get another design. */
+  async function draw() {
+    const { name, words, picture: from } = fresh;
+    // From a picture alone there are no words for a script until it has been looked at.
+    const early = !ownLead && !!words.trim();
+    const before = { character, appearance, cast };
+    setSeenError("");
+    setMadeCast("");
     setDrawing(true);
+    // Theirs from now, so a script written while they are drawn is about them.
+    // A formula's own main character keeps their name, and only gets the drawing.
+    if (early) {
+      setCharacter(name.trim());
+      setLeadNames({ ...leadNames, page: "" });
+      setAppearance(words);
+      setCast("");
+    }
     try {
       const got = await previewCharacter({
-        character: character.trim() || undefined,
-        appearance: appearance.trim() || undefined,
-        cast: cast || undefined,
-        again,
+        style,
+        character: name.trim() || undefined,
+        appearance: words.trim(),
+        again: true,
+        pictures: from ? [from] : undefined,
       });
+      // What was seen in the picture, to read and to change.
+      if (from)
+        setFresh({ ...fresh, words: got.appearance, found: got.appearance, typed: words === fresh.found ? fresh.typed : words });
       // The list first, so the new one is in it by the time it is lit.
-      await getCast()
+      await getCast(style)
         .then(setPeople)
         .catch(() => {
-          const { id, name, appearance: words } = got;
+          const { id } = got;
           if (id)
             setPeople([
-              { id, name, appearance: words, created: Date.now() },
+              { id, name: name.trim(), appearance: got.appearance, created: Date.now() },
               ...(people ?? []).filter((one) => one.id !== id),
             ]);
         });
-      // The words may have been changed while it was being drawn.
-      if (wordsNow.current === asked) setCast(got.id ?? "");
+      if (!ownLead) {
+        if (from) {
+          setCharacter(name.trim());
+          setLeadNames({ ...leadNames, page: "" });
+          setAppearance(got.appearance);
+        }
+        setCast(got.id ?? "");
+      }
+      else if (got.id) {
+        setPlayer("main", got.id);
+        if (name.trim() && name.trim() !== called) nameLead(name.trim());
+      }
+      setMadeCast(got.id ?? "");
     } catch (e) {
+      if (early) {
+        setCharacter(before.character);
+        setAppearance(before.appearance);
+        setCast(before.cast);
+      }
       setSeenError((e as Error).message);
     } finally {
       setDrawing(false);
     }
   }
 
-  async function write() {
-    if (!idea.trim()) return;
+  /** How to say who is talking, under a script where people do. */
+  const talkNote = (was: Told, script: string, lead = pageCalled) => {
+    if (!talks(was)) return null;
+    // How many voices is what the formula says now, whenever the script was written.
+    if (was.own && was.own.id === told.own?.id ? told.own.narrated : was.own?.narrated)
+      return <p className="hint muted">One storyteller reads all of this aloud, exactly as it is written.</p>;
+    if (was.own && withoutNames(script) === script)
+      return (
+        <p className="hint muted">
+          Each person's words are read in their own voice. The app finds who is speaking from a name and <b>ថា</b>, like{" "}
+          <code>{nameFor(leadOf(was.own, lead))}ឆ្លើយថា</code>, to the end of that paragraph. In other languages, put what they say
+          in quotation marks. Start a new paragraph for the narrator.
+        </p>
+      );
+    const names = partsOf(was.own).map((one) => (one.key === "main" ? nameFor(leadOf(was.own, lead)) : one.label));
+    const example = names[1] ?? names[0];
+    return (
+      <p className="hint muted">
+        A line that starts with a name in brackets, like <code>[{example}]</code>, is said by that person. The
+        names are {names.map((one) => `[${one}]`).join(", ")}. Any other line is the narrator's. Add how they say it after a comma, like{" "}
+        <code>[{example}, surprised]</code>: plain, calm, teasing, surprised, worried or annoyed.
+        End a line with <code>—</code> and the next person cuts in. Start one with <code>…</code> for a silence before it.
+      </p>
+    );
+  };
+
+  /** Said when the formula was changed after a script was written. */
+  const toldNote = (was: Told, text: string | undefined, lead?: string) => {
+    const other = was.key !== told.key || was.own?.id !== told.own?.id;
+    const changed = !other && JSON.stringify({ ...was.own, narrated: 0 }) !== JSON.stringify({ ...told.own, narrated: 0 });
+    const renamed = !other && told.key !== "skill" && !ownLead && !!lead && lead !== pageCalled;
+    return text?.trim() && (other || changed || renamed) ? (
+      <p className="hint">
+        {renamed ? (
+          <>This script calls the main character <strong>{lead}</strong>. Write it again to use {pageCalled}.</>
+        ) : changed ? (
+          <>You changed <strong>{told.label}</strong> after this script was written. Write it again to use the changes.</>
+        ) : (
+          <>
+            This script was written with <strong>{was.label}</strong> and will be drawn that way.
+            Write it again to use {told.label}.
+          </>
+        )}
+      </p>
+    ) : null;
+  };
+
+  /** Ideas for whichever formula is chosen, asked for as its script would be. */
+  async function find(ask: IdeasWanted) {
+    return findIdeas({
+      ...ask,
+      // Typed by hand counts as had, and so does a film that was deleted since.
+      not: [...madeIdeas, ...ask.not, ...[idea, ...drafts.map((one) => one.idea)].map((one) => one.trim()).filter(Boolean)],
+      style,
+      seconds,
+      language: spokenIn,
+      ...asked(await latest()),
+      character: pageLead || undefined,
+      appearance: appearance.trim() || undefined,
+      cast: cast || undefined,
+    });
+  }
+
+  /** The chosen ones into the idea box, or into the list, in its empty rows first. */
+  function takeIdeas(chosen: Idea[], how: Use) {
+    if (several || chosen.length > 1) {
+      // The ones that are films already leave, which makes room.
+      const next = drafts.filter((one) => !one.idea.trim() || !finished(one));
+      const rows: Draft[] = [];
+      for (const one of chosen) {
+        const row: Draft = { ...emptyDraft(), idea: one.idea, from: one.idea, ...(isMade(one.idea) && { again: true }) };
+        const empty = next.findIndex((draft) => !draft.idea.trim() && !draft.script.trim());
+        if (empty >= 0) next[empty] = row;
+        else if (next.length < MOST_IDEAS) next.push(row);
+        else continue;
+        rows.push(row);
+      }
+      setSeveral(true);
+      setDrafts(how === "make" ? next.map(onceMore) : next);
+      if (!rows.length) return;
+      setTab(next.indexOf(rows[0]));
+      if (how === "write") void writeAll(next, (one) => rows.includes(one));
+      if (how === "make") make(rows);
+      if (how !== "put")
+        requestAnimationFrame(() =>
+          (how === "make" ? makeStep : scriptStep).current?.scrollIntoView({ block: "center", behavior: "smooth" }),
+        );
+      return;
+    }
+    if (!chosen[0]) return;
+    const go = how !== "put";
+    setIdea(chosen[0].idea);
+    setIdeaFrom(chosen[0].idea);
+    if (go) void write(chosen[0].idea);
+    requestAnimationFrame(() => {
+      if (go) scriptStep.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      else ideaBox.current?.focus();
+    });
+  }
+  const ideaBox = useRef<HTMLTextAreaElement>(null);
+  const scriptStep = useRef<HTMLDivElement>(null);
+  const makeStep = useRef<HTMLDivElement>(null);
+
+  async function write(from = idea) {
+    if (!from.trim()) return;
     setError("");
     setWriting(true);
     setBegan(Date.now());
     setNow(Date.now());
+    const work = begin(kind.page, "The script", true);
     try {
+      const told = await latest();
       const got = await writeCartoonScript({
-        idea: idea.trim(),
+        style,
+        idea: from.trim(),
         seconds,
         language: spokenIn,
-        character: character.trim() || undefined,
+        ...asked(told),
+        character: pageLead || undefined,
         appearance: appearance.trim() || undefined,
         cast: cast || undefined,
       });
       setTitle(got.title);
       setScript(got.script);
+      setScriptTold(told.key);
+      setScriptOwn(told.own ?? null);
+      setScriptLead(pageCalled);
+      work.done(got.title);
     } catch (e) {
       setError((e as Error).message);
+      work.failed((e as Error).message);
     } finally {
       setWriting(false);
     }
@@ -850,30 +1242,37 @@ export default function Cartoon() {
    * than all of them at the end, so a list of ten shows progress instead of
    * five minutes of nothing.
    */
-  async function writeAll() {
-    const rows = drafts.map((draft, at) => ({ draft, at })).filter(({ draft }) => draft.idea.trim());
+  async function writeAll(list = drafts, wanted = (one: Draft) => !finished(one)) {
+    const rows = list.map((draft, at) => ({ draft, at })).filter(({ draft }) => draft.idea.trim() && wanted(draft));
     if (!rows.length) return;
     setError("");
     setWriting(true);
     setBegan(Date.now());
     setNow(Date.now());
-    const next = [...drafts];
+    setWriteOf(rows.length);
+    const next = [...list];
+    const work = begin(kind.page, rows.length > 1 ? "The list of scripts" : "The script", true);
     try {
+      const told = await latest();
       for (const [nth, { draft, at }] of rows.entries()) {
         setWriteAt(nth + 1);
         const got = await writeCartoonScript({
+          style,
           idea: draft.idea.trim(),
           seconds,
           language: spokenIn,
-          character: character.trim() || undefined,
+          ...asked(told),
+          character: pageLead || undefined,
           appearance: appearance.trim() || undefined,
           cast: cast || undefined,
         });
-        next[at] = { ...next[at], title: got.title, script: got.script };
+        next[at] = { ...next[at], title: got.title, script: got.script, formula: told.key, own: told.own, lead: pageCalled };
         setDrafts([...next]);
       }
       setTab(rows[0].at);
+      work.done(`${rows.length} written.`);
     } catch (e) {
+      work.failed((e as Error).message);
       // Whatever was written before this one is kept: they are separate
       // films, and losing nine scripts to the tenth would be absurd.
       setError(`${(e as Error).message} The scripts written before it are kept.`);
@@ -891,13 +1290,18 @@ export default function Cartoon() {
    * unfinished list, so the way back appears under the error rather than
    * after the next reload.
    */
-  function watch(jobId: string) {
+  function watch(jobId: string, again = false) {
     setJob(jobId);
-    const source = new EventSource(eventsUrl(jobId));
+    const source = follow(jobId, kind.page, `Your ${kind.one}`);
     source.addEventListener("log", (e) => {
       const data = JSON.parse((e as MessageEvent).data) as { line: string; progress: number };
-      setLines((prev) => [...prev.slice(-400), data.line]);
+      setLines((prev) => [...prev.slice(-4000), data.line]);
       setProgress(data.progress);
+    });
+    // One of a list is saved: its idea is marked now, not when the last one is.
+    source.addEventListener("step", (e) => {
+      const data = JSON.parse((e as MessageEvent).data) as { batch?: { state?: string } };
+      if (data.batch?.state === "done") readMade();
     });
     source.addEventListener("done", (e) => {
       const data = JSON.parse((e as MessageEvent).data) as CartoonItem | { films?: CartoonItem[] };
@@ -910,11 +1314,18 @@ export default function Cartoon() {
       const list = "films" in data ? (data.films ?? []) : null;
       const item = list ? list[0] : (data as CartoonItem);
       if (item) setMade(item);
+      // What was asked for is the new one, so that is the one to show.
+      if (again) setShown(item?.also?.find((one) => one.shape === "wide")?.id ?? "");
       setWholeList((list?.length ?? 0) > 1);
       // Not for a list: these are the form's own boxes, and a list has no
       // script step to fill them from.
-      if (item && !list) {
-        if (item.script) setScript(item.script);
+      if (item && !list && !again) {
+        if (item.script) {
+          setScript(item.script);
+          setScriptTold(formulaFor(item.formula, item.own).key);
+          setScriptOwn(item.own ?? null);
+          setScriptLead(item.request?.character ?? "");
+        }
         if (item.title) setTitle(item.title);
       }
       setRunning(false);
@@ -980,6 +1391,25 @@ export default function Cartoon() {
       });
   }
 
+  /** Draw a finished film again in 16:9. The form is left as it is. */
+  function widen(item: CartoonItem) {
+    setError("");
+    setRestingNote("");
+    setLines([]);
+    setProgress(0);
+    setMade(null);
+    setShown("");
+    setRunning(true);
+    setBegan(Date.now());
+    setNow(Date.now());
+    makeCartoonWide(item.id)
+      .then(({ jobId }) => watch(jobId, true))
+      .catch((e: Error) => {
+        setError(e.message);
+        setRunning(false);
+      });
+  }
+
   /** Begin a stopped list again where it stopped. */
   function carryOnList(list: UnfinishedBatch) {
     setError("");
@@ -1031,8 +1461,15 @@ export default function Cartoon() {
     }
   }
 
-  function make() {
-    if (several ? !ideaList.length : !idea.trim() && !script.trim()) return;
+  /** The films on the page, or only these from the list. */
+  function make(only?: Draft[]) {
+    const rows = only ?? (several ? ideaList : null);
+    if (rows ? !rows.length : !idea.trim() && !script.trim()) return;
+    if (rows && !only) setDrafts(drafts.map(onceMore));
+    // An idea that was changed on the way is still the one it started as.
+    setChangedIdeas(
+      (rows ?? [{ idea, from: ideaFrom }]).reduce((all, one) => noteChange(all, one.idea, one.from), changedIdeas),
+    );
     setError("");
     setRestingNote("");
     setLines([]);
@@ -1044,17 +1481,20 @@ export default function Cartoon() {
     setNow(Date.now());
 
     const shared = {
+      style,
       seconds,
       // What the script is written in and the film drawn to, and then every
       // language wanted — the first of which is that same one.
       language: spokenIn,
       languages: langs,
-      character: character.trim() || undefined,
+      ...asked(told),
+      character: pageLead || undefined,
       appearance: appearance.trim() || undefined,
       cast: cast || undefined,
       music,
       captions,
       captionsAt,
+      shapes: picture.shapes,
       // A copy of each language in a folder of its own, named by that
       // language's own title. Checked by the engine before it starts.
       saveTo: saveTo.trim() || undefined,
@@ -1069,26 +1509,36 @@ export default function Cartoon() {
      * as the list goes, which is the one step a list gives up. It is its own
      * route because of what it has to survive — see cartoonBatch.ts.
      */
-    const begun = several
+    const alone = script.trim() ? formulaFor(scriptTold, scriptOwn) : told;
+    const each = rows
+      ? rows.map((draft) => (draft.script.trim() ? formulaFor(draft.formula, draft.own) : told))
+      : [alone];
+    const start = () => rows
       ? startCartoonBatch({
           ...shared,
           // Each row as its own film. A script only travels if there is one:
           // an empty box means "write your own when your turn comes", not
           // "make a film out of nothing".
-          ideas: ideaList.map((draft) => ({
+          ideas: rows.map((draft, n) => ({
             idea: draft.idea.trim(),
             script: draft.script.trim() || undefined,
             title: draft.title.trim() || undefined,
+            // A script is drawn the way it was told, whatever is chosen now.
+            ...(draft.script.trim() ? { ...asked(each[n]), character: draft.lead } : {}),
           })),
         })
       : startCartoon({
           ...shared,
           idea: idea.trim(),
+          ...asked(alone),
+          // The script has a name in it, which its film has to know them by.
+          ...(script.trim() && scriptLead && { character: scriptLead }),
           script: script.trim() || undefined,
           title: title.trim() || undefined,
         });
 
-    begun
+    ready(each)
+      .then(start)
       .then(({ jobId }) => watch(jobId))
       .catch((e: Error) => {
         setError(e.message);
@@ -1120,7 +1570,7 @@ export default function Cartoon() {
       {waitingCount > 0 && (
         <Block
           title={
-            waitingCount === 1 ? "One cartoon is unfinished" : `${waitingCount} cartoons are unfinished`
+            waitingCount === 1 ? `One ${kind.one} is unfinished` : `${waitingCount} ${kind.many} are unfinished`
           }
           note="Cut off part way through. The script, the voice, the timings and every frame already drawn are still here — carrying one on pays only for what is left."
         >
@@ -1156,7 +1606,9 @@ export default function Cartoon() {
                   disabled={running || writing || item.running}
                   title={
                     item.stage === "animation"
-                      ? "Carry on drawing from the frames that are already there"
+                      ? item.voiced === false
+                        ? "Carry on from the lines already spoken"
+                        : "Carry on drawing from the frames that are already there"
                       : "Speak the languages that are still missing"
                   }
                 >
@@ -1179,7 +1631,7 @@ export default function Cartoon() {
               <div key={list.id} className="take">
                 <div className="take-main" style={{ cursor: "default" }}>
                   <span className="take-text">
-                    {list.ideas.length} cartoons — {list.left} still to make
+                    {list.ideas.length} {kind.many} — {list.left} still to make
                   </span>
                   <span className="take-meta">
                     {list.made} made and saved · {list.left} waiting ·{" "}
@@ -1257,7 +1709,7 @@ export default function Cartoon() {
       )}
 
       <Block
-        title={several ? "1. What are the cartoons about?" : "1. What is the cartoon about?"}
+        title={several ? `1. What are the ${kind.many} about?` : `1. What is the ${kind.one} about?`}
         note="One story with a surprise in it. A thing that happened, a thing that went wrong, a thing nobody believed."
         fold
       >
@@ -1275,7 +1727,7 @@ export default function Cartoon() {
             disabled={running}
             onClick={() => setSeveral(false)}
           >
-            One cartoon
+            One {kind.one}
           </button>
           <button
             className={several ? "chip active" : "chip"}
@@ -1286,6 +1738,20 @@ export default function Cartoon() {
             Several at once
           </button>
         </div>
+
+        <IdeaFinder
+          formula={told.label}
+          several={several}
+          room={MOST_IDEAS - drafts.filter((one) => (one.idea.trim() ? !finished(one) : one.script.trim())).length}
+          isMade={isMade}
+          one={kind.one}
+          many={kind.many}
+          written={!several && !!script.trim()}
+          disabled={running || writing}
+          onFind={find}
+          onUse={takeIdeas}
+        />
+        <p className="idea-own">{several ? "Your list of ideas" : "Your idea"}</p>
 
         {several ? (
           <>
@@ -1322,7 +1788,18 @@ export default function Cartoon() {
                     }
                   }}
                 />
-                {draft.script.trim() && (
+                {draft.idea.trim() && finished(draft) && (
+                  <>
+                    <em className="idea-made" title="It is left out when you make the list">✓ Already made</em>
+                    <button
+                      className="btn ghost tiny" disabled={running || writing}
+                      title="Make another film of this idea" onClick={() => editDraft(i, { again: true })}
+                    >
+                      Make again
+                    </button>
+                  </>
+                )}
+                {draft.script.trim() && !finished(draft) && (
                   <span className="take-meta" title={draft.title || "A script is written for this one"}>
                     script ready
                   </span>
@@ -1354,9 +1831,10 @@ export default function Cartoon() {
               {ideaList.length > 0 && (
                 <span className="hint muted" style={{ margin: 0 }}>
                   <strong>
-                    {ideaList.length} cartoon{ideaList.length > 1 ? "s" : ""}
+                    {ideaList.length} {ideaList.length > 1 ? kind.many : kind.one}
                   </strong>
-                  {langs.length > 1 && ` in ${langs.length} languages — ${ideaList.length * langs.length} videos`}{" "}
+                  {videosEach > 1 &&
+                    `${langs.length > 1 ? ` in ${langs.length} languages` : ""}${picture.key === "both" ? " in 9:16 and 16:9" : ""} — ${ideaList.length * videosEach} videos`}{" "}
                   · {howLongAll(seconds, ideaList.length)} of rendering in all
                 </span>
               )}
@@ -1366,17 +1844,115 @@ export default function Cartoon() {
           <textarea
             className="script"
             style={{ minHeight: 70 }}
-            placeholder="A man sold the Eiffel Tower for scrap. Twice."
+            ref={ideaBox}
+            aria-label="Your idea"
+            placeholder="Type your own idea, or choose one above. For example: A man sold the Eiffel Tower for scrap. Twice."
             value={idea}
-            onChange={(e) => setIdea(e.target.value)}
+            onChange={(e) => {
+              setIdea(e.target.value);
+              // Emptied: what is typed next is another idea.
+              if (!e.target.value.trim()) setIdeaFrom("");
+            }}
           />
         )}
+        {!several && idea.trim() && isMade(idea) && (
+          <p className="hint muted">
+            <em className="idea-made">✓ Already made</em> There is a {kind.one} of this idea. You can still make it again.
+          </p>
+        )}
         <div className="vd-row">
+          <Sheet
+            label="Story formula"
+            value={told.label}
+            detail={told.short}
+            note="How the script is written. Choose one, or create your own, before you write it."
+            hold={!!forming || !!dropping}
+          >
+            {/* All on show: a few choices need no list, and a list would not fit in a dialog this short. */}
+            <div className="told-list" role="radiogroup" aria-label="Story formula">
+              {[...FORMULAS, ...owns.map(toldBy)].map((one) => {
+                const id = one.own?.id ?? one.key;
+                const on = id === (told.own?.id ?? told.key);
+                return (
+                  <div key={id} className={one.own ? "told-row editable" : "told-row"}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    className={on ? "pick-row chosen" : "pick-row"}
+                    disabled={running || writing}
+                    onClick={() => setFormula(id)}
+                  >
+                    <span className="pick-row-main">
+                      <strong>{one.label}</strong>
+                      <small>{one.note}</small>
+                    </span>
+                    {on && <em className="pick-tick">✓</em>}
+                  </button>
+                  {one.own && (
+                    <button
+                      type="button"
+                      className="take-drop told-edit"
+                      title="Edit this formula"
+                      aria-label={`Edit ${one.label}`}
+                      onClick={() => setForming({ was: one.own })}
+                    >
+                      <EditIcon />
+                    </button>
+                  )}
+                  {one.own && (
+                    <button
+                      type="button"
+                      className="take-drop told-drop"
+                      title={on && (running || writing) ? "In use now" : "Delete this formula"}
+                      aria-label={`Delete ${one.label}`}
+                      disabled={on && (running || writing)}
+                      onClick={() => setDropping({ id })}
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 11v5M14 11v5" />
+                      </svg>
+                    </button>
+                  )}
+                  {dropping?.id === id && (
+                    <div
+                      className="told-sure" role="group" aria-label={`Delete ${one.label}?`}
+                    >
+                      <span role={dropping.why ? "alert" : undefined}>
+                        <strong>{dropping.why ? "Not deleted" : `Delete “${one.label}”?`}</strong>
+                        <small>{dropping.why || "This cannot be undone. Scripts and films already made with it stay."}</small>
+                      </span>
+                      <button type="button" className="btn ghost tiny" autoFocus disabled={dropping.busy} onClick={() => setDropping(null)}>
+                        {dropping.why ? "OK" : "Keep"}
+                      </button>
+                      {!dropping.why && (
+                        <button type="button" className="btn danger tiny" disabled={dropping.busy} onClick={() => void dropListed(id)}>
+                          {dropping.busy ? "Deleting…" : "Delete"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="told-new">
+              <button type="button" className="btn ghost" aria-haspopup="dialog" disabled={!!ownsError} onClick={() => setForming({})}>
+                + Create formula
+              </button>
+              <span className="hint muted">{ownsError || "Your own story, your own people, a voice for each."}</span>
+            </div>
+            <p className="set-note">
+              Main character, Raw skill and Test tell the story in the same five steps: hook, setting, escalation,
+              pivot and twist. Yours follows the steps you write.
+            </p>
+          </Sheet>
           {/*
-            * Who it happens to. First of the three, because it has to be
+            * Who it happens to. Before the length, because it has to be
             * decided before the script is written: the script names them in
             * its first sentence and is built around people doubting them.
             */}
+          {told.key !== "skill" && (
           <Sheet
             label="Character"
             value={called}
@@ -1390,210 +1966,213 @@ export default function Cartoon() {
                     : inUse?.appearance || "From your characters"
             }
             picture={people && chosen && !drawing ? castImage(chosen) : undefined}
-            note="Who the cartoon is about. Choose before you write the script, because the script uses the name."
-            hold={casting || big}
+            note={`Who the ${kind.one} is about. Choose before you write the script, because the script uses the name.`}
+            hold={creating || big || !!casting}
           >
-            <div className="cast-set">
-              <label className="field">
-                <span>Main character</span>
-                <input
-                  type="text"
-                  value={character}
-                  onChange={(e) => setCharacter(e.target.value)}
-                  placeholder={DEFAULT_CHARACTER}
-                />
-              </label>
-              <p className="hint muted">
-                Put both spellings, like <code>{DEFAULT_CHARACTER}</code>, and each language uses its own. Empty
-                means {DEFAULT_CHARACTER}.
-              </p>
-              <label className="field">
-                <span>Appearance</span>
-                <textarea
-                  className="look"
-                  rows={Math.min(9, Math.max(2, Math.ceil(appearance.length / 90)))}
-                  maxLength={4000}
-                  value={appearance}
-                  onChange={(e) => {
-                    setAppearance(e.target.value);
-                    // Different words are a different character, not the picked one.
-                    setCast("");
-                  }}
-                  placeholder="A girl of ten with two black plaits, a yellow dress and red sandals"
-                />
-              </label>
-              <p className="hint muted">
-                {appearance.length >= 4000
-                  ? "That is the most it can read, 4,000 letters. Anything after that was left out."
-                  : appearance.trim()
-                  ? "Drawn from your words the first time, then kept: the same words give the same character in every cartoon. Change the words for a new design."
-                  : "Say the age, hair, clothes and colours. Empty means the usual look: a palm-leaf hat, a red krama round his neck and a blue buttoned shirt."}
-              </p>
-              {/*
-                * One frame, before an hour of them. It is the film's own drawing
-                * rather than a likeness: the engine keeps the design it shows here
-                * and the film is told to use it.
-                */}
-              <div className="cast">
-                <button className="btn ghost" onClick={() => look()} disabled={drawing || !undrawn}>
-                  {drawing ? "Drawing the character…" : "Preview character"}
-                </button>
-                {people && (
-                  <button
-                    className="btn ghost"
-                    aria-haspopup="dialog"
-                    disabled={drawing}
-                    onClick={() => {
-                      setSeenError("");
-                      setCasting(true);
-                    }}
-                  >
-                    Show characters <span className="count">{people.length + 1}</span>
-                  </button>
-                )}
-                {!drawing && chosen === "usual" && (
-                  <span className="hint muted">Fill in Appearance to draw a new character.</span>
-                )}
-                {!drawing && undrawn && (
-                  <span className="hint muted">Press Preview character to see this one.</span>
-                )}
-                {seenError && !casting && <div className="alert">{seenError}</div>}
-                {/*
-                  * Never the last picture while the next is on its way: faded, it was
-                  * taken for the new character drawn in black and white.
-                  */}
-                {drawing && (
-                  <div className="cast-card" aria-busy="true">
-                    <div className="cast-wait" />
-                    <div className="cast-side" role="status">
-                      <strong>{called}</strong>
-                      <p className="hint muted">Drawing the character. A new one takes about a minute.</p>
-                    </div>
-                  </div>
-                )}
-                {!drawing && chosen && people && (
-                  <div className="cast-card">
-                    <button type="button" className="cast-look" title="See full screen" onClick={() => setBig(true)}>
-                      <img src={castImage(chosen)} alt={`${called}, drawn as in the cartoon. See full screen`} />
-                      <span>
-                        <FullIcon />
-                      </span>
-                    </button>
-                    <div className="cast-side">
-                      <strong>{called}</strong>
-                      <p className="hint muted">
-                        {chosen === "usual"
-                          ? "The usual look. Every cartoon uses it when Appearance is empty."
-                          : inUse?.appearance
-                            ? "Your next cartoon will use this character."
-                            : "Your next cartoon will use this character. Its description was not saved, so Appearance is empty."}
-                      </p>
-                      {inUse?.appearance && (
-                        <button
-                          className="btn ghost tiny"
-                          onClick={() => look(true)}
-                          title="Design another from the same words. This one stays in your list."
-                        >
-                          Draw a different one
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+            <div className="cast-all">
+              <div className="cast-named">
+                <label className="field">
+                  <span>Main character's name</span>
+                  <input
+                    type="text" maxLength={40} value={leadNames[leadSlot] ?? ""} disabled={running || writing}
+                    placeholder={calledBefore} onChange={(e) => nameLead(e.target.value)}
+                  />
+                </label>
+                <p className="hint muted">
+                  The name used in new ideas and scripts. The drawing, the voice and the saved character stay the same.
+                  Leave it empty to use {calledBefore}.
+                </p>
               </div>
+              <section className="cast-voices" aria-label="Who plays whom, and with which voice">
+                <strong>
+                  Who plays whom, and with which voice <span className="cast-told">Formula: {told.label}</span>
+                </strong>
+                {talks(told) && <div className="cast-map">
+                  {everybody.map((role) => {
+                    const main = role.key === "main";
+                    const who = main ? nameFor(called) : role.label;
+                    const player = main ? (chosen ?? "") : players[role.key];
+                    // Nobody picked: somebody new, or a main character not drawn yet.
+                    const nobody = main && ownLead
+                      ? { key: "", label: "Made for the story", note: told.own?.mainLook || "Somebody new, drawn to suit it" }
+                      : main
+                      ? { key: "", label: nameFor(called), note: "Not drawn yet" }
+                      : { key: "", label: "Made for the story", note: "Somebody new, drawn to suit it" };
+                    return (
+                      <div key={role.key}>
+                        <div className="cast-who">
+                          {player ? <img src={castImage(player)} alt="" /> : <i aria-hidden="true">?</i>}
+                          <span>
+                            {who}
+                            {role.what && <small className="cast-what">{role.what}</small>}
+                            {role.part && <small className="cast-what">{role.part}</small>}
+                          </span>
+                        </div>
+                        <small className="cast-label">Character</small>
+                        <Dropdown
+                          label={`Character for ${who}`}
+                          options={main && chosen && !players.main ? drawnPeople : [nobody, ...drawnPeople]}
+                          value={[player]}
+                          disabled={running || drawing || !people}
+                          search={findPeople}
+                          onPick={(key) => {
+                            if (!main || ownLead) setPlayer(role.key, key);
+                            else if (key) pick(people?.find((one) => one.id === key) ?? null);
+                          }}
+                        />
+                        <small className="cast-label">Voice</small>
+                        <Dropdown
+                          label={`Voice for ${who}`}
+                          options={voiceOptions}
+                          value={[theirs[role.key]]}
+                          disabled={running}
+                          search={findVoices}
+                          onPick={(key) => setKeptVoices({ ...keptVoices, [slotFor(role.key, calledBefore, told.own)]: key })}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>}
+                {talks(told) && (
+                  <div className="cast-teller">
+                    <span>
+                      Narrator
+                      <small>Tells the story</small>
+                    </span>
+                    <Dropdown
+                      label="Voice for the narrator"
+                      options={[
+                        { key: "", label: `${voiceName(voice)} (Voice setting)`, note: "Changes when the Voice setting changes", hear: voice },
+                        ...voiceOptions,
+                      ]}
+                      value={[narrator]}
+                      disabled={running}
+                      search={findVoices}
+                      onPick={(key) => setKeptVoices({ ...keptVoices, [`narrator:${narratorSlot}`]: key })}
+                    />
+                    <p className="hint muted">Only for this formula. Your main Voice setting stays the same.</p>
+                  </div>
+                )}
+                <p className="hint muted">
+                  {!talks(told) &&
+                    `Only the narrator speaks in this formula, with ${voiceName(voice)} from the Voice setting. To let ${nameFor(called)}, ${ROLES.slice(1).map((one) => one.label).join(", ")} talk, set Story formula to Test, or create your own.`}
+                  {told.own?.narrated && "One storyteller tells this formula, so only the narrator's voice is heard."}
+                  {talks(told) && !told.own?.narrated && shared.map((names) => (
+                    <b key={names.join()}> {names.join(" and ")} have the same voice.</b>
+                  ))}
+                  {talks(told) && alike.map((names) => (
+                    <b key={`alike-${names.join()}`}> {names.join(" and ")} look the same.</b>
+                  ))}
+                </p>
+              </section>
+              <div className="cast">
+                <button className="btn ghost" aria-haspopup="dialog" onClick={describe}>
+                  {drawing ? "Drawing the character…" : "Create character"}
+                </button>
+                {drawing ? (
+                  <span className="hint muted">It takes about a minute. Your next {kind.one} will use {called}.</span>
+                ) : people && undrawn ? (
+                  <span className="hint muted">
+                    {called} is not drawn yet. Press Create character to see how they look.
+                  </span>
+                ) : listOpen && (
+                  <span className="hint muted">
+                    {talks(told)
+                      ? "Or click one below to choose who they play."
+                      : `Or click one below to use it in your next ${kind.one}.`}
+                  </span>
+                )}
+                {seenError && !creating && <div className="alert">{seenError}</div>}
+              </div>
+              {people && (
+                <button
+                  type="button"
+                  className="cast-fold"
+                  aria-expanded={listOpen}
+                  onClick={() => setListOpen(!listOpen)}
+                >
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M4 6.2l4 4 4-4" />
+                  </svg>
+                  <strong>Your characters</strong>
+                  <span className="count">{people.length + 1}</span>
+                  {!listOpen && <small>Using {called}</small>}
+                </button>
+              )}
+              {people && listOpen && (
+                <CastList
+                  people={people}
+                  onOpen={readPeople}
+                  chosen={chosen}
+                  plays={talks(told) ? plays : undefined}
+                  usual={DEFAULT_CHARACTER}
+                  busy={drawing}
+                  onPick={talks(told) ? (one) => setCasting({ one }) : pick}
+                  onDelete={drop}
+                  onRename={rename}
+                />
+              )}
             </div>
           </Sheet>
+          )}
           <Sheet
             label="Length"
-            value={`${seconds} seconds`}
+            value={lengthSaid(seconds)}
             detail={
               langs.length > 1
-                ? `${langs.join(", ")} — ${langs.length} videos · music ${music} · ${captionPlace}`
-                : `${spokenIn} · about ${Math.round(seconds * WORDS_PER_SECOND)} words · music ${music} · ${captionPlace}`
+                ? `${picture.label} · ${langs.join(", ")} — ${videosEach} videos · music ${music} · ${captionPlace}`
+                : `${picture.label} · ${spokenIn} · about ${Math.round(seconds * WORDS_PER_SECOND)} words · music ${music} · ${captionPlace}`
             }
             note="How long the finished film runs, what it is spoken in, and how loud the music sits under it. The voice decides the length exactly; this is what the script is written to."
           >
-            <div className="set-grid">
+            <div className="set-stack">
               <span className="set-label">Length</span>
-              <div className="set-ctl">
-                <div className="chips">
-                  {LENGTHS.map((n) => (
-                    <button
-                      key={n}
-                      className={seconds === n ? "chip active" : "chip"}
-                      onClick={() => setSeconds(n)}
-                    >
-                      {n}s
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <span className="set-label">Spoken in</span>
-              <div className="set-ctl">
-                {/*
-                  * Tick as many as you want: one video comes out per
-                  * language. Chips rather than a multi-select list, because
-                  * every option is visible and one tap changes one of them.
-                  */}
-                <div className="chips">
-                  {LANGUAGES.map((l) => {
-                    const on = langs.includes(l);
-                    return (
-                      <button
-                        key={l}
-                        className={on ? "chip active" : "chip"}
-                        disabled={running}
-                        title={
-                          on && langs.length === 1 ? "A cartoon has to be spoken in something" : undefined
-                        }
-                        onClick={() => toggleLanguage(l)}
-                      >
-                        {l}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <Dropdown
+                label="Length"
+                options={kind.lengths.map((n) => ({ key: String(n), label: lengthSaid(n) }))}
+                value={[String(seconds)]}
+                onPick={(key) => setSeconds(Number(key))}
+              />
+              <span className="set-label">Shape</span>
+              <Dropdown label="Shape" options={SHAPES} value={[picture.key]} disabled={running} onPick={setShape} />
+              {/* Tick as many as you want: one video comes out per language. */}
+              <span className="set-label">Spoken in — choose one or more</span>
+              <Dropdown
+                label="Spoken in"
+                many
+                options={LANGUAGES.map((l) => ({ key: l, label: l }))}
+                value={langs}
+                disabled={running}
+                onPick={toggleLanguage}
+              />
               <span className="set-label">Captions</span>
-              <div className="set-ctl">
-                <div className="chips">
-                  {CAPTION_PLACES.map((one) => (
-                    <button
-                      key={one.key}
-                      className={chosenPlace === one.key ? "chip active" : "chip"}
-                      disabled={running}
-                      title={one.note}
-                      onClick={() => {
-                        setCaptions(one.key !== "off");
-                        if (one.key !== "off") setCaptionsAt(one.key);
-                      }}
-                    >
-                      {one.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <Dropdown
+                label="Captions"
+                options={CAPTION_PLACES}
+                value={[chosenPlace]}
+                disabled={running}
+                onPick={(key) => {
+                  setCaptions(key !== "off");
+                  if (key !== "off") setCaptionsAt(key as "bottom" | "middle");
+                }}
+              />
               <span className="set-label">Music</span>
-              <div className="set-ctl">
-                <div className="chips">
-                  {MUSIC.map((one) => (
-                    <button
-                      key={one.key}
-                      className={music === one.key ? "chip active" : "chip"}
-                      disabled={running}
-                      title={one.note}
-                      onClick={() => setMusic(one.key)}
-                    >
-                      {one.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <Dropdown
+                label="Music"
+                options={MUSIC}
+                value={[music]}
+                disabled={running}
+                onPick={(key) => setMusic(key as MusicLevel)}
+              />
             </div>
+            <p className="set-note">
+              <strong>Shape:</strong> {picture.note} A finished 9:16 {kind.one} can also be made in 16:9 later,
+              from the list at the bottom of the page.
+            </p>
             <p className="set-note">
               <strong>Captions</strong> are the pop-and-highlight style: two to four words at a time, the
               one being spoken lit up yellow.{" "}
-              {CAPTION_PLACES.find((one) => one.key === chosenPlace)?.note} The cartoon is drawn with
+              {CAPTION_PLACES.find((one) => one.key === chosenPlace)?.note} The {kind.one} is drawn with
               that strip kept clear, so the words never cover a face or a sign, and each language gets
               its own, timed to the voice that speaks it. It is decided here because the world is
               composed around it — it cannot be moved on a film that is already drawn.
@@ -1604,36 +2183,97 @@ export default function Cartoon() {
             </p>
             {langs.length > 1 && (
               <p className="set-note">
-                <strong>{langs.length} videos.</strong> The cartoon is drawn once, in {spokenIn}, and the
-                others are spoken again over the same frames — minutes each, not another hour. Every line
-                keeps its own shot, so nothing drifts; a shot whose line is much longer or shorter in
-                another language plays a little slower or faster than it was drawn.
+                <strong>{langs.length} languages.</strong>{" "}
+                {flat ? (
+                  <>
+                    The film is planned once, in {spokenIn}, and drawn again for each of the others, to its own
+                    voice and with the words in the picture translated. That adds a few minutes each.
+                  </>
+                ) : (
+                  <>
+                    The cartoon is drawn once, in {spokenIn}, and the
+                    others are spoken again over the same frames — minutes each, not another hour. Every line
+                    keeps its own shot, so nothing drifts; a shot whose line is much longer or shorter in
+                    another language plays a little slower or faster than it was drawn.
+                  </>
+                )}
               </p>
             )}
             <p className="set-note">
+              {flat ? (
+                <>
+                  Up to 90 seconds suits TikTok, Shorts and Reels. The longer ones, up to 10 minutes, suit a normal
+                  YouTube video in 16:9. {lengthSaid(seconds)} takes {howLong(seconds)} to make.
+                </>
+              ) : (
+                <>
               Twenty to thirty seconds is where this format works: long enough for a setup and a twist,
               short enough that nobody scrolls away. Past sixty the story needs more beats rather than
               slower ones, and the script is written that way — but every second is drawn, so{" "}
               {seconds}s is {howLong(seconds)} of rendering. Ninety is the most it will animate in one
               go.
+                </>
+              )}
             </p>
           </Sheet>
           <VoiceRow />
         </div>
+        {forming && (
+          <FormulaDialog
+            was={forming.was}
+            voices={forming.was ? voicesOf(forming.was) : {}}
+            called={nameFor(pageCalled)}
+            pictures={Object.fromEntries(
+              Object.entries({ ...(forming.was ? castPlayers(keptPlayers, people, forming.was) : {}), main: leadIn(forming.was) ?? "" })
+                .filter(([, id]) => id)
+                .map(([who, id]) => [who, castImage(id)]),
+            )}
+            narrator={voiceName(voice)}
+            options={voiceOptions}
+            search={findVoices}
+            onSuggest={(from, moods, seen, lead) =>
+              suggestFormula({ idea: from, moods, pictures: seen.length ? seen : undefined, character: lead?.name, appearance: lead?.look || undefined })
+            }
+            onSave={keepFormula}
+            onDelete={() => dropFormula()}
+            onClose={closeForming}
+          />
+        )}
         {/* Over the character's settings, and outside them so each closes by itself. */}
-        {casting && people && (
-          <CastDialog
-            people={people}
-            chosen={chosen}
+        {creating && (
+          <CreateCastDialog
+            name={fresh.name}
+            words={fresh.words}
+            onName={(name) => setFresh({ ...fresh, name })}
+            onWords={(words) => setFresh({ ...fresh, words })}
+            picture={fresh.picture}
+            onPicture={drawFrom}
             usual={DEFAULT_CHARACTER}
+            drawing={drawing}
+            made={people?.find((one) => one.id === madeCast)}
             error={seenError}
-            onPick={(one) => {
-              pick(one);
-              setCasting(false);
+            onCreate={draw}
+            onAgain={draw}
+            onRename={() => {
+              const one = people?.find((other) => other.id === madeCast);
+              if (one) void rename(one, fresh.name.trim());
             }}
-            onDelete={drop}
-            onRename={rename}
-            onClose={closeCast}
+            onFull={() => setBig(true)}
+            hold={big}
+            onClose={closeCreate}
+          />
+        )}
+        {casting && (
+          <PlaysDialog
+            id={casting.one?.id ?? "usual"}
+            name={casting.one ? casting.one.name || "this character" : DEFAULT_CHARACTER}
+            parts={parts}
+            onPick={(role) => {
+              if (role === "main" && !ownLead) pick(casting.one);
+              else setPlayer(role, casting.one?.id ?? "usual");
+              closeCasting();
+            }}
+            onClose={closeCasting}
           />
         )}
         {big && chosen && <CastFull image={castImage(chosen)} name={called} onClose={closeBig} />}
@@ -1656,14 +2296,14 @@ export default function Cartoon() {
               * film. On a list of ten that moment is worth ten times as much,
               * because the alternative is finding out at four in the morning.
               */}
-            <div className="sample-row">
+            <div className="sample-row" ref={scriptStep}>
               <button
                 className="btn ghost"
                 onClick={() => void writeAll()}
                 disabled={writing || running || !ideaList.length}
               >
                 {writing
-                  ? `Writing ${writeAt} of ${ideaList.length}… ${clock}`
+                  ? `Writing ${writeAt} of ${writeOf}… ${clock}`
                   : written
                     ? "Write them all again"
                     : `Write ${ideaList.length || ""} script${ideaList.length === 1 ? "" : "s"}`.replace(
@@ -1722,7 +2362,13 @@ export default function Cartoon() {
                     value={openDraft?.script ?? ""}
                     disabled={writing || running}
                     placeholder="Not written yet — press the button above, or type it here."
-                    onChange={(e) => editDraft(tab, { script: e.target.value })}
+                    onChange={(e) =>
+                      editDraft(tab, {
+                        script: e.target.value,
+                        // Typed from nothing: told whichever way is chosen now.
+                        ...(openDraft?.script.trim() ? {} : { formula: told.key, own: told.own }),
+                      })
+                    }
                   />
                 </label>
                 <p className="hint muted">
@@ -1735,11 +2381,13 @@ export default function Cartoon() {
                     <>This one has no script yet; it will write its own when its turn comes.</>
                   )}
                 </p>
+                {talkNote(openDraft?.script.trim() ? formulaFor(openDraft.formula, openDraft.own) : told, openDraft?.script ?? "", openDraft?.lead)}
+                {toldNote(formulaFor(openDraft?.formula, openDraft?.own), openDraft?.script, openDraft?.lead)}
               </>
             ) : (
               <p className="hint muted">
                 Optional. Leave it and each film writes its own script when its turn comes — which is
-                fine, and means nothing to read for the hours it takes. Write them here instead if you
+                fine, and means nothing to read while it works. Write them here instead if you
                 want to see all {ideaList.length || "the"} stories, and fix the dull one, before any
                 drawing is paid for.
               </p>
@@ -1747,8 +2395,8 @@ export default function Cartoon() {
           </>
         ) : (
           <>
-        <div className="sample-row">
-          <button className={script ? "btn ghost" : "btn primary"} onClick={write} disabled={writing || running || !idea.trim()}>
+        <div className="sample-row" ref={scriptStep}>
+          <button className={script ? "btn ghost" : "btn primary"} onClick={() => write()} disabled={writing || running || !idea.trim()}>
             {writing ? `Writing… ${clock}` : script ? "Write it again" : "Write the script"}
           </button>
           {script.trim() && (
@@ -1781,6 +2429,8 @@ export default function Cartoon() {
             <p className="hint muted">
               Edit freely — but a sentence that cannot be shown is a shot with nothing in it.
             </p>
+            {talkNote(formulaFor(scriptTold, scriptOwn), script, scriptLead || undefined)}
+            {toldNote(formulaFor(scriptTold, scriptOwn), script, scriptLead)}
           </>
         )}
           </>
@@ -1789,12 +2439,16 @@ export default function Cartoon() {
 
       <Block
         title={several ? "3. Make them" : "3. Make it"}
-        note="It speaks the script a line at a time, measures every line, then builds a world and animates it to those measurements."
+        note={
+          flat
+            ? "It speaks the script a line at a time, plans a scene for each part, then draws the film to the voice."
+            : "It speaks the script a line at a time, measures every line, then builds a world and animates it to those measurements."
+        }
       >
-        <div className="sample-row">
+        <div className="sample-row" ref={makeStep}>
           <button
             className="btn primary"
-            onClick={make}
+            onClick={() => make()}
             disabled={
               running || writing || (several ? !ideaList.length : !idea.trim() && !script.trim())
             }
@@ -1803,11 +2457,13 @@ export default function Cartoon() {
               ? `Working… ${clock}`
               : several
                 ? ideaList.length
-                  ? `Make ${ideaList.length} cartoon${ideaList.length === 1 ? "" : "s"}`
+                  ? flat && ideaList.length > 1
+                    ? `Make ${ideaList.length} videos`
+                    : `Make ${ideaList.length} ${ideaList.length === 1 ? kind.one : kind.many}`
                   : "Make them"
-                : langs.length > 1
-                  ? `Make ${langs.length} cartoons`
-                  : "Make the cartoon"}
+                : videosEach > 1
+                  ? flat ? `Make ${videosEach} videos` : `Make ${videosEach} ${kind.many}`
+                  : `Make the ${kind.one}`}
           </button>
           {/*
             * Pause, not stop.
@@ -1864,7 +2520,7 @@ export default function Cartoon() {
             .{" "}
             {lastCost && (
               <>
-                The last cartoon took {costSaid(lastCost)}
+                The last {kind.one} took {costSaid(lastCost)}
                 {roomLeft !== null &&
                   (roomLeft >= 1
                     ? `, so there is room for about ${roomLeft} more like it before this window runs out`
@@ -1875,24 +2531,40 @@ export default function Cartoon() {
           </p>
         )}
         <p className="hint muted">
+          {flat ? (
+            <>
+              {lengthSaid(seconds)} takes {howLong(seconds)}. Most of that is speaking the lines and planning the
+              scenes; drawing is quick and uses no Claude tokens. You can leave this page while it works. If it is
+              paused or cut off, it carries on from where it stopped.
+            </>
+          ) : (
+            <>
           Every frame is drawn on the processor, a little over a second each, so {seconds}s is around{" "}
           {Math.round((seconds * OVERSHOOT * 30) / 10) * 10} frames and {howLong(seconds)} — most of it
           rendering, the rest planning the shots, building the world and checking its own stills. Leave
           it running; it says what it is doing as it goes, and if it is cut off part way you can carry it
           on from where it stopped. Pause does the same on purpose — it stops at the frame it has
           reached and keeps everything, and nothing starts again until you press Resume.
+            </>
+          )}
           {langs.length > 1 && (
             <>
               {" "}
-              The {langs.length - 1} other language{langs.length > 2 ? "s" : ""} come after it and take
-              minutes, because they re-use the frames.
+              {langs.length > 2 ? `The ${langs.length - 1} other languages come after it and take` : "The other language comes after it and takes"}{" "}
+              {flat ? "a few minutes each." : "minutes, because they re-use the frames."}
             </>
           )}
+          {picture.key === "both" && <> The 16:9 version comes last. It takes minutes and uses no tokens.</>}
         </p>
+        {several && finishedCount > 0 && (
+          <p className="hint muted">
+            {finishedCount} of your ideas {finishedCount === 1 ? "is" : "are"} already made and will be left out.
+          </p>
+        )}
         {several && ideaList.length > 1 && (
           <p className="hint muted">
-            <strong>{howLongAll(seconds, ideaList.length)} for the list</strong>, one film after another —
-            more than a usage window holds, so it will almost certainly be stopped part way. That is
+            <strong>{howLongAll(seconds, ideaList.length)} for the list</strong>, one film after another
+            {flat ? ". A long list can use up the usage window and stop part way. That is" : " — more than a usage window holds, so it will almost certainly be stopped part way. That is"}{" "}
             expected and nothing is lost by it: each film that finished is saved, the one being drawn
             keeps its frames, and the ideas not yet started stay a list.{" "}
             {auto
@@ -1914,9 +2586,7 @@ export default function Cartoon() {
         )}
 
         {lines.length > 0 && (
-          <pre className="setup-log" ref={logRef}>
-            {lines.join("\n")}
-          </pre>
+          <StepLog lines={lines} running={running} boxRef={logRef} />
         )}
 
         {restingNote && !running && (
@@ -1942,18 +2612,19 @@ export default function Cartoon() {
                     className={one.id === playing.id ? "lang-tab on" : "lang-tab"}
                     onClick={() => setShown(one.id)}
                   >
-                    {one.language ?? "?"}
-                    {one.id === made?.id && <i>drawn to this voice</i>}
+                    {nameOf(one, versions)}
+                    {one.id === made?.id && !flat && <i>drawn to this voice</i>}
                   </button>
                 ))}
               </div>
             )}
-            <div className="short-result">
+            <div className={playing.shape === "wide" ? "short-result wide" : "short-result"}>
               <video key={playing.id} src={cartoonUrl(playing.file)} controls playsInline />
               <div className="short-side">
                 <strong>{playing.title}</strong>
                 <span className="hint muted" style={{ margin: 0 }}>
                   {playing.language ? `${playing.language} · ` : ""}
+                  {playing.shape === "wide" ? "16:9 · " : "9:16 · "}
                   {playing.seconds.toFixed(1)}s · {(playing.bytes / 1e6).toFixed(1)} MB
                 </span>
                 {/*
@@ -1990,6 +2661,16 @@ export default function Cartoon() {
                     {isTauri() ? "Show the voiceover" : "Open the voiceover"}
                   </button>
                 )}
+                {made?.canWide && (
+                  <button className="btn ghost tiny" onClick={() => widen(made)} title={WIDEN}>
+                    Make it in 16:9
+                  </button>
+                )}
+                {made?.canWide === false && (
+                  <span className="hint muted" style={{ margin: 0 }}>
+                    This one cannot be made in 16:9: the files it was drawn from are gone.
+                  </span>
+                )}
               </div>
             </div>
           </>
@@ -2001,7 +2682,7 @@ export default function Cartoon() {
       {!running && list.length > 1 && (
         <div className="segmented small publish-which" role="group" aria-label="What to publish">
           <button className={wholeList ? "seg" : "seg active"} onClick={() => setWholeList(false)}>
-            Publish this cartoon
+            Publish this {kind.one}
           </button>
           <button className={wholeList ? "seg active" : "seg"} onClick={() => setWholeList(true)}>
             All {list.length} from this list
@@ -2011,7 +2692,7 @@ export default function Cartoon() {
       <Publish videos={running ? [] : toPublish} />
 
       {items.length > 0 && (
-        <Block title="Cartoons" note="Everything made here, newest first.">
+        <Block title={kind.Many} note="Everything made here, newest first.">
           <div className="takes">
             {items.map((item) => (
               <div
@@ -2032,10 +2713,13 @@ export default function Cartoon() {
                     {(item.bytes / 1e6).toFixed(1)} MB
                     {/* A film made in several languages is one thing the person
                         made, so it is one row that says which languages. */}
-                    {item.also?.length
-                      ? ` · ${[item.language, ...item.also.map((o) => o.language)].filter(Boolean).join(", ")}`
-                      : item.language
-                        ? ` · ${item.language}`
+                    {[...new Set([item, ...(item.also ?? [])].map((one) => one.language).filter(Boolean))]
+                      .map((one, i) => (i ? `, ${one}` : ` · ${one}`))
+                      .join("")}
+                    {item.shape === "wide"
+                      ? " · 16:9"
+                      : item.also?.some((one) => one.shape === "wide")
+                        ? " · 9:16 and 16:9"
                         : ""}
                   </span>
                   {/* What it cost, for comparing one film against another: a
@@ -2043,26 +2727,16 @@ export default function Cartoon() {
                       one. Down one edge, so the rings compare at a glance. */}
                   {item.spent && <CostGauge spent={item.spent} />}
                 </button>
-                {!!item.spent?.steps?.length && (
-                  <button
-                    type="button"
-                    className="cost-toggle"
-                    aria-expanded={costOpen === item.id}
-                    aria-controls={`cost-${item.id}`}
-                    aria-label={`Where the tokens went: ${item.title}`}
-                    title={costOpen === item.id ? "Hide where the tokens went" : "See where the tokens went"}
-                    onClick={() => setCostOpen(costOpen === item.id ? "" : item.id)}
-                  >
-                    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-                      <path
-                        d="M5 8l7 8 7-8"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                <CostToggle
+                  spent={item.spent}
+                  id={item.id}
+                  title={item.title}
+                  open={costOpen === item.id}
+                  onToggle={() => setCostOpen(costOpen === item.id ? "" : item.id)}
+                />
+                {item.canWide && (
+                  <button className="btn ghost tiny" disabled={running} onClick={() => widen(item)} title={WIDEN}>
+                    Make 16:9
                   </button>
                 )}
                 <button
@@ -2073,11 +2747,17 @@ export default function Cartoon() {
                   Delete
                 </button>
                 {costOpen === item.id && item.spent?.steps && (
-                  <CostDetail spent={item.spent} id={`cost-${item.id}`} />
+                  <CostDetail
+                    spent={item.spent}
+                    id={item.id}
+                    free={VOICE_FREE}
+                    apart="Writing the script and translating are not counted here."
+                  />
                 )}
               </div>
             ))}
           </div>
+          <Pager {...filmPage.turn} of={kind.many} />
         </Block>
       )}
     </>

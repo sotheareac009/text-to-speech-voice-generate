@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { Pager } from "./Pager";
+import { usePaged } from "./usePaged";
 import {
   exportFor,
   fetchClip,
@@ -45,9 +47,12 @@ import Batch from "./Batch";
 import { looksLikeScript, readScript, sceneLabel, spokenScenes } from "./script";
 import Explainer from "./Explainer";
 import Cartoon from "./Cartoon";
+import { FLAT } from "./filmKind.ts";
 import { ClaudeUsage } from "./ClaudeUsage";
 import Images from "./Images";
 import { refreshVoices, useTuner } from "./Picker";
+import { atPage, begin } from "./jobs.ts";
+import { Toasts, useJobs } from "./Toasts";
 import { VoiceDialog, openVoiceDialog, useVoiceSettings } from "./VoiceDialog";
 import * as voiceStore from "./voiceSettings.ts";
 import "./App.css";
@@ -383,7 +388,7 @@ function loadTakes(): Take[] {
  * where files go, which theme — lives in Settings, so the screen you work on
  * holds only the things that change between one take and the next.
  */
-type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "explainer" | "images" | "settings";
+type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "cutout" | "explainer" | "images" | "settings";
 
 const PAGES: {
   key: Page;
@@ -436,6 +441,13 @@ const PAGES: {
       "An idea becomes an animated story, drawn and timed to your voice.",
   },
   {
+    key: "cutout",
+    label: "2D animation",
+    title: "2D animation",
+    blurb:
+      "An idea becomes a flat 2D story, as a short or up to 10 minutes long.",
+  },
+  {
     key: "explainer",
     label: "Explainer",
     title: "Explainers",
@@ -462,6 +474,36 @@ const THEME_KEY = "voice-studio-theme";
 
 function App() {
   const [page, setPage] = useState<Page>("studio");
+  const jobs = useJobs();
+
+  /*
+   * A page once opened is kept, hidden, until the app is closed.
+   *
+   * It used to be thrown away on leaving, and with it the log of whatever it
+   * was making: the engine carried on, and the page came back saying nothing
+   * was. Opened first, though, because each asks the engine for its library.
+   */
+  const opened = useRef(new Set<Page>());
+  opened.current.add(page);
+  const keep = (key: Page, what: ReactNode) =>
+    opened.current.has(key) && <Activity mode={page === key ? "visible" : "hidden"}>{what}</Activity>;
+
+  /** Where each page was scrolled to. They share one scrolling box. */
+  const mainRef = useRef<HTMLDivElement>(null);
+  const scrolled = useRef<Partial<Record<Page, number>>>({});
+  const go = (to: Page) => {
+    if (mainRef.current) scrolled.current[page] = mainRef.current.scrollTop;
+    setPage(to);
+  };
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = scrolled.current[page] ?? 0;
+  }, [page]);
+  useEffect(() => {
+    atPage(page);
+    // A hidden player would go on talking with no button to stop it.
+    for (const media of document.querySelectorAll<HTMLMediaElement>(".page video, .page audio"))
+      if (!media.getClientRects().length) media.pause();
+  }, [page]);
   const [theme, setTheme, resolvedTheme] = useTheme();
 
   const [status, setStatus] = useState<EngineStatus>("loading");
@@ -522,6 +564,7 @@ function App() {
   // shown. A generate used to replace the result outright, which threw away a
   // take that may well have been the better one.
   const [takes, setTakes] = useState<Take[]>(loadTakes);
+  const takePage = usePaged(takes);
   const [selectedId, setSelectedId] = useState("");
   const checkedTakes = useRef(false);
   const [saving, setSaving] = useState<SaveAs | "">("");
@@ -687,31 +730,26 @@ function App() {
   }
 
   /** Rename a saved clone, then refresh so the picker shows the new name. */
-  async function onRenameVoice(id: string, name: string) {
+  async function renameMine(id: string, name: string) {
     if (!name.trim()) return;
-    try {
-      await renameVoice(id, name.trim());
-      await refreshVoices();
-    } catch (e) {
-      setError(messageOf(e));
-    }
+    await renameVoice(id, name.trim());
+    await refreshVoices();
   }
 
   /** Delete a saved clone and its recording, then fall back to a built-in. */
-  async function onForgetVoice(id: string) {
-    try {
-      await forgetVoice(id);
-      const fresh = await refreshVoices();
-      // Never leave the app pointing at a voice that no longer exists.
-      if (voiceNow === id) {
-        const fallback = fresh?.voices.find((v) => !v.saved);
-        voiceStore.set({ voice: fallback?.key ?? voiceStore.DEFAULTS.voice });
-      }
-      if (voiceId === id) setVoiceId("");
-    } catch (e) {
-      setError(messageOf(e));
+  async function forgetMine(id: string) {
+    await forgetVoice(id);
+    const fresh = await refreshVoices();
+    // Never leave the app pointing at a voice that no longer exists.
+    if (voiceStore.get().voice === id) {
+      const fallback = fresh?.voices.find((v) => !v.saved);
+      voiceStore.set({ voice: fallback?.key ?? voiceStore.DEFAULTS.voice });
     }
+    if (voiceId === id) setVoiceId("");
   }
+
+  const onRenameVoice = (id: string, name: string) => renameMine(id, name).catch((e) => setError(messageOf(e)));
+  const onForgetVoice = (id: string) => forgetMine(id).catch((e) => setError(messageOf(e)));
 
   function onPickFile(file: File | undefined) {
     if (!file) return;
@@ -795,6 +833,7 @@ function App() {
     setSavedTo("");
     setShared("");
     setGenerating(true);
+    const work = begin("studio", "Your voiceover", true);
     // The previous take deliberately stays on screen while this one renders:
     // it is still playable, and a minute of empty space is not progress.
     try {
@@ -886,8 +925,10 @@ function App() {
         ].slice(0, HISTORY_LIMIT),
       );
       setSelectedId(fresh[fresh.length - 1].clip.id);
+      work.done();
     } catch (e) {
       setError(messageOf(e));
+      work.failed(messageOf(e));
     } finally {
       setGenerating(false);
     }
@@ -1126,12 +1167,13 @@ function App() {
       key={p.key}
       data-page={p.key}
       className={p.key === page ? "nav active" : "nav"}
-      onClick={() => setPage(p.key)}
+      onClick={() => go(p.key)}
       aria-current={p.key === page ? "page" : undefined}
       title={p.blurb}
     >
       <Icon name={p.key} />
       <span>{p.label}</span>
+      {jobs.running[p.key] > 0 && <i className="nav-busy" role="img" aria-label="Working" title="Working" />}
     </button>
   );
 
@@ -1163,9 +1205,11 @@ function App() {
 
       {/* One dialog for the whole window, outside `.main` on purpose: `.main`
           scrolls, and a panel inside a scrolling box is clipped by it. */}
-      <VoiceDialog onClone={() => setPage("voices")} />
+      <VoiceDialog onClone={() => go("voices")} mine={{ rename: renameMine, remove: forgetMine }} />
 
-      <div className="main">
+      <Toasts page={page} onOpen={(to) => go(to as Page)} />
+
+      <div className="main" ref={mainRef}>
         <header className="topbar">
           <div className="topbar-lead">
             <span className="topbar-mark">
@@ -1396,7 +1440,7 @@ function App() {
                       pick another
                     </button>{" "}
                     or{" "}
-                    <button className="linkish" onClick={() => setPage("voices")}>
+                    <button className="linkish" onClick={() => go("voices")}>
                       clone one from a sample
                     </button>
                     .
@@ -1528,7 +1572,7 @@ function App() {
                   }
                 >
                   <div className="takes">
-                    {takes.map((t) => (
+                    {takePage.shown.map((t) => (
                       <div
                         key={t.clip.id}
                         className={t.clip.id === clip.id ? "take active" : "take"}
@@ -1550,6 +1594,7 @@ function App() {
                       </div>
                     ))}
                   </div>
+                  <Pager {...takePage.turn} of="takes" />
                 </Block>
               )}
             </>
@@ -1631,17 +1676,18 @@ function App() {
           )}
 
           {/* ── Shorts ─────────────────────────────────────────────────── */}
-          {page === "shorts" && <Shorts />}
+          {keep("shorts", <Shorts />)}
 
           {/* ── Batch ──────────────────────────────────────────────────── */}
-          {page === "batch" && <Batch />}
+          {keep("batch", <Batch />)}
 
           {/* ── Explainer ──────────────────────────────────────────────── */}
-          {page === "cartoon" && <Cartoon />}
-          {page === "explainer" && <Explainer />}
+          {keep("cartoon", <Cartoon />)}
+          {keep("cutout", <Cartoon kind={FLAT} />)}
+          {keep("explainer", <Explainer />)}
 
           {/* ── Pictures ───────────────────────────────────────────────── */}
-          {page === "images" && <Images />}
+          {keep("images", <Images />)}
 
           {/* ── Settings ───────────────────────────────────────────────── */}
           {page === "settings" && (
@@ -1806,6 +1852,15 @@ function Icon({ name }: { name: Page | "sun" | "moon" }) {
           <path d="M9.6 9h.01M14.4 9h.01" />
           <path d="M9.4 12.1c1.5 1.3 3.7 1.3 5.2 0" />
           <path d="M8.6 18.4 8 21.2M15.4 18.4l.6 2.8" />
+        </svg>
+      );
+    // A paper person with one arm up: flat, and pinned at the joints.
+    case "cutout":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="5.8" r="2.9" />
+          <path d="M8.8 11.4h6.4l.9 5.2H7.9z" />
+          <path d="m8.8 11.8-3.6 3M15.2 11.8l3.8-3.6M10.2 16.6v4.6M13.8 16.6v4.6" />
         </svg>
       );
     case "shorts":

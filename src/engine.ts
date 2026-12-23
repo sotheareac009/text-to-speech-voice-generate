@@ -234,6 +234,37 @@ export async function registerVoice(
   return { voiceId: data.voice_id, cleanup: data.cleanup ?? null, name: data.name ?? "" };
 }
 
+/** A voice made from words. Only a clip, until it is given to `registerVoice`. */
+export interface DesignedVoice {
+  url: string;
+  sample: Blob;
+  /** What it says, which makes a closer copy of it. */
+  text: string;
+}
+
+/** Make a new voice. Null while the engine is busy with something else. */
+export async function designVoice(describe: string, kind: "man" | "woman" | "child"): Promise<DesignedVoice | null> {
+  const res = await fetch(`${BASE}/voices/design`, { method: "POST", body: new URLSearchParams({ describe, kind }) });
+  if (res.status === 503) return null;
+  if (!res.ok) throw new Error(await errorText(res));
+  const { url, text } = (await res.json()) as { url: string; text: string };
+  // At once: the engine only keeps its latest clips.
+  const clip = await fetch(`${BASE}${url}`);
+  if (!clip.ok) throw new Error(await errorText(clip));
+  return { url: `${BASE}${url}`, sample: await clip.blob(), text };
+}
+
+/** A few words from a voice. Made the first time it is asked for, so that can take a while. */
+export async function voiceDemo(voice: string): Promise<Blob> {
+  const res = await fetch(`${BASE}/voices/${encodeURIComponent(voice)}/demo`).catch(() => {
+    throw new Error("The voice engine is not running.");
+  });
+  if (res.ok) return res.blob();
+  // An engine from before demos knows no such address.
+  const why = await errorText(res);
+  throw new Error(res.status === 404 && /^not found$/i.test(why.trim()) ? "Close Throughline and open it again to hear voices." : why);
+}
+
 /** Rename one of the saved clones. */
 export async function renameVoice(voiceId: string, name: string): Promise<void> {
   const form = new FormData();

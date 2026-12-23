@@ -7,6 +7,8 @@
  * is there and says plainly when it is not — see `getShortsConfig`.
  */
 
+import type { Paged } from "./usePaged";
+
 const BASE = "http://127.0.0.1:8787";
 
 export interface Capability {
@@ -19,6 +21,8 @@ export interface ShortsVoice {
   label: string;
   group: string;
 }
+
+import type { RoleVoices } from "./castVoices.ts";
 
 export interface ShortsConfig {
   ffmpeg: Capability;
@@ -43,6 +47,8 @@ export interface Script {
 
 export interface ShortVideo {
   id: string;
+  /** The Claude tokens its words took. Absent when no record of it is left. */
+  spent?: Spent;
   /** What it was made of, so opening it restores the whole workbench. */
   project?: string;
   shots?: SceneShot[];
@@ -130,6 +136,39 @@ export async function getShortsConfig(): Promise<ShortsConfig> {
 
 export const getShorts = () =>
   fetch(`${BASE}/api/jobs`).then((r) => r.json() as Promise<ShortVideo[]>);
+
+/**
+ * One page, whichever engine answered.
+ *
+ * The engine cuts the page. One started before it could ignores the question
+ * and sends the whole library, so then it is cut here.
+ */
+export function onePage<T>(
+  got: { items: T[]; page?: number; pages?: number; total?: number },
+  page: number,
+  size: number,
+): Paged<T> {
+  const { items } = got;
+  if (got.pages !== undefined) {
+    return { items, page: got.page ?? 0, pages: got.pages, total: got.total ?? items.length };
+  }
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const at = Math.min(page, pages - 1);
+  return { items: items.slice(at * size, (at + 1) * size), page: at, pages, total: items.length };
+}
+
+/** A page of the Shorts library, each with every language of itself. */
+export const getShortsPage = (
+  page: number,
+  size: number,
+): Promise<Paged<ShortVideo & { sisters: ShortVideo[] }>> =>
+  fetch(`${BASE}/api/jobs?page=${page}&size=${size}`)
+    .then((r) => r.json() as Promise<ShortVideo[] | Paged<ShortVideo & { sisters: ShortVideo[] }>>)
+    .then((got) =>
+      Array.isArray(got)
+        ? onePage({ items: got.map((one) => ({ ...one, sisters: sameShort(one, got) })) }, page, size)
+        : got,
+    );
 
 /**
  * Start a slow call and wait for its answer by asking, not by holding.
@@ -275,6 +314,58 @@ export const MOST_IDEAS = 20;
 export const startBatch = (request: unknown) =>
   post<{ jobId: string; ideas: number }>("/api/batch", request);
 
+/* ── Shorts and batches put down part way ──────────────────────────────── */
+
+export interface UnfinishedRun {
+  id: string;
+  kind: "short" | "batch";
+  title: string;
+  /** A batch's list. */
+  ideas?: string[];
+  /** Absent when the engine went away under it. */
+  stopped?: { why: "paused" | "failed"; at: number; said: string };
+  updated: number;
+  made: number;
+  total: number;
+  /** The one it was on. Absent before that has a script. */
+  now?: { title: string; pictures: number; lines: number; scenes: number };
+}
+
+/** What it was asked for and has so far, to put back on the page. */
+export interface ResumedRun {
+  id: string;
+  request: NonNullable<ShortVideo["request"]> & {
+    ideas?: string[];
+    scripts?: { language: string; script: Script }[];
+  };
+  items: {
+    scripts: Record<string, Script>;
+    projects: Record<string, string>;
+    shots: (string | null)[];
+    made: Record<string, ShortVideo>;
+  }[];
+}
+
+/** Null from an engine too old to keep them. */
+export async function getRuns(kind: UnfinishedRun["kind"]): Promise<UnfinishedRun[] | null> {
+  const res = await fetch(`${BASE}/api/runs?kind=${kind}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`The shorts engine answered ${res.status}.`);
+  return ((await res.json()) as { items: UnfinishedRun[] }).items;
+}
+
+export const resumeRun = (id: string) =>
+  post<{ jobId: string; run: ResumedRun }>(`/api/runs/${encodeURIComponent(id)}/resume`, {});
+
+/** Give up on the rest. Finished videos stay. */
+export async function discardRun(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+}
+
 /* ── Scene pictures, made before the video ─────────────────────────────── */
 
 export interface SceneShot {
@@ -416,10 +507,11 @@ export interface PictureDesk {
   items: Picture[];
 }
 
-export const getPictures = () =>
-  fetch(`${BASE}/api/pictures`).then((r) => {
+export const getPictures = (page: number, size: number) =>
+  fetch(`${BASE}/api/pictures?page=${page}&size=${size}`).then(async (r) => {
     if (!r.ok) throw new Error(`The shorts engine answered ${r.status}.`);
-    return r.json() as Promise<PictureDesk>;
+    const got = (await r.json()) as PictureDesk;
+    return { ...got, ...onePage(got, page, size) };
   });
 
 export const startPicture = (body: {
@@ -550,11 +642,12 @@ export interface ExplainerItem {
 
 export const explainerUrl = (file: string) => `${BASE}/explainers/${file}`;
 
-export const getExplainers = () =>
-  fetch(`${BASE}/api/explainers`).then((r) => {
+export const getExplainers = (page: number, size: number) =>
+  fetch(`${BASE}/api/explainers?page=${page}&size=${size}`).then(async (r) => {
     const stale = staleEngine(r.status);
     if (stale) throw stale;
-    return r.json() as Promise<{ styles: ExplainerStyle[]; items: ExplainerItem[] }>;
+    const got = (await r.json()) as { styles: ExplainerStyle[]; items: ExplainerItem[] };
+    return { ...got, ...onePage(got, page, size) };
   });
 
 export async function startExplainer(request: unknown): Promise<{ jobId: string }> {
@@ -667,10 +760,122 @@ export interface Spent {
 }
 
 export interface SpentStep {
-  key: "plan" | "build" | "check" | "frames" | "sound" | "finish" | "other";
+  key:
+    | "plan" | "build" | "check" | "frames" | "sound" | "finish" | "other"
+    // A short's own: Claude only writes its words.
+    | "outline" | "script" | "retell";
   inTokens: number;
   outTokens: number;
   turns: number;
+}
+
+/**
+ * What a film being made has taken so far, and how many frames it has, by the folder its log names.
+ * Null when it could not be asked, or the engine is older than the question.
+ */
+export const getSpentSoFar = (work: string): Promise<{ steps: SpentStep[]; frames?: number } | null> =>
+  fetch(`${BASE}/api/spent?work=${encodeURIComponent(work)}`)
+    .then(async (r) => (r.ok ? ((await r.json()) as { steps: SpentStep[]; frames?: number }) : null))
+    .catch(() => null);
+
+/** 9:16 for a phone, 16:9 for a screen. */
+export type Shape = "tall" | "wide";
+
+/** How a cartoon's story is told. */
+export type Formula = "character" | "skill" | "test" | "own";
+
+/** A formula somebody wrote, as the engine keeps it. */
+export interface OwnFormula {
+  /** Empty for one not saved yet. */
+  id: string;
+  name: string;
+  /** How its stories go. */
+  story: string;
+  /** How the main character behaves. */
+  main: string;
+  /** Who they are. Absent is whoever is chosen under Character. */
+  mainName?: string;
+  /** How they look, for when they are drawn. */
+  mainLook?: string;
+  people: { key: string; name: string; about: string }[];
+  /** One voice tells all of it. Absent is people talking, each in their own. The script reads the same. */
+  narrated?: boolean;
+  created: number;
+}
+
+/** Said by an engine that was started before it knew about these. */
+const TOO_OLD = "Restart the shorts engine to use your own formulas.";
+
+export async function getFormulas(): Promise<OwnFormula[]> {
+  const res = await fetch(`${BASE}/api/formulas`);
+  if (res.status === 404) throw new Error(TOO_OLD);
+  if (!res.ok) throw new Error(`The engine answered ${res.status}.`);
+  return ((await res.json()) as { items: OwnFormula[] }).items;
+}
+
+/** A new one, or with its id a changed one. */
+export async function saveFormula(one: OwnFormula): Promise<OwnFormula> {
+  const res = await fetch(`${BASE}/api/formulas`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(one),
+  });
+  if (res.status === 404) throw new Error(TOO_OLD);
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+  return (await res.json()) as OwnFormula;
+}
+
+/** A voice to make for somebody in a picture. */
+export interface Sound {
+  describe: string;
+  kind: "man" | "woman" | "child";
+}
+
+/** A formula written from an idea, to put in the form. Nothing is saved. */
+export interface SuggestedFormula {
+  name: string;
+  steps: string[];
+  main: string;
+  /** Absent from an engine that does not make one up. */
+  mainName?: string;
+  mainLook?: string;
+  /** A voice's key, or empty when it had none to choose from. */
+  mainVoice: string;
+  /** For somebody in a picture, here and below. */
+  mainSound?: Sound;
+  people: { name: string; about: string; voice: string; sound?: Sound }[];
+}
+
+export async function suggestFormula(ask: {
+  idea: string;
+  /** As data URLs. */
+  pictures?: string[];
+  moods: string[];
+  character?: string;
+  appearance?: string;
+  cast?: string;
+}): Promise<SuggestedFormula> {
+  try {
+    return await waitFor<SuggestedFormula>("/api/formulas/suggest", ask);
+  } catch (e) {
+    // An engine from before this says only that there is no such address.
+    if (/404|not found/i.test((e as Error).message)) throw new Error("Restart the shorts engine to use AI here.");
+    throw e;
+  }
+}
+
+/** For good. Scripts and films made with it carry their own copy. */
+export async function deleteFormula(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/formulas/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (res.status === 404) throw new Error(TOO_OLD);
+  if (!res.ok) {
+    // Still needed by a cartoon that is not finished, which the engine names.
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
 }
 
 export interface CartoonItem {
@@ -680,12 +885,23 @@ export interface CartoonItem {
   seconds: number;
   bytes: number;
   created: number;
+  /** Absent on a film from before there was a choice: the character's way. */
+  formula?: Formula;
+  /** The formula itself, when somebody wrote it. */
+  own?: OwnFormula;
   /** The narration, so a second version can start from it. */
   script: string;
   /** The voiceover on its own, inside the cartoons folder. */
   voice?: string;
   /** What this one is narrated in. */
   language?: string;
+  /** Absent on films from before there was a choice, which are all tall. */
+  shape?: Shape;
+  /**
+   * Whether a 16:9 version is missing and can be drawn. False is a film whose
+   * world is gone; absent is one that has it, or an engine that cannot.
+   */
+  canWide?: boolean;
   /** What ties one film's languages together; the drawn one's own id. */
   set?: string;
   /**
@@ -753,28 +969,103 @@ export interface ClaudeUsage {
   at: number;
 }
 
+/** How a film is drawn: the Cartoon page's painted world, or flat 2D people. */
+export type FilmStyle = "toon" | "cutout";
+
 /** Null when there is no engine, or one from before it could be asked. */
 export const getUsage = (): Promise<ClaudeUsage | null> =>
   fetch(`${BASE}/api/usage`)
     .then((r) => (r.ok ? (r.json() as Promise<ClaudeUsage>) : null))
     .catch(() => null);
 
-export const getCartoons = () =>
-  fetch(`${BASE}/api/cartoons`).then((r) => {
+/**
+ * A page of films, and the two things the page needs from all of them: what
+ * the newest measured one cost, and every film from the same list as `open`.
+ */
+export const getCartoons = (page: number, size: number, open = "", style: FilmStyle = "toon") =>
+  fetch(
+    `${BASE}/api/cartoons?style=${style}&page=${page}&size=${size}${open ? `&with=${encodeURIComponent(open)}` : ""}`,
+  ).then(async (r) => {
     if (r.status === 404) {
       throw new Error(
         "This engine was started before the cartoon routes existed, so it does not have them. " +
           "Stop it (Ctrl+C) and run `npm start` again — or `npm run dev`, which reloads itself.",
       );
     }
-    return r.json() as Promise<{ shortest: number; longest: number; items: CartoonItem[] }>;
+    const got = (await r.json()) as {
+      shortest: number;
+      longest: number;
+      items: CartoonItem[];
+      pages?: number;
+      lastSpent?: Spent;
+      sameList?: CartoonItem[];
+    };
+    // One from before 2D films would answer with the cartoons, and make one.
+    if (style === "cutout" && got.longest < 600)
+      throw new Error("The shorts engine is an older version. Restart it, then try again.");
+    // An older engine sends every film and neither of the two.
+    const every = got.pages === undefined ? got.items : undefined;
+    return {
+      ...got,
+      ...onePage(got, page, size),
+      lastSpent: every
+        ? every.find((one) => one.spent?.percent !== undefined && !one.spent.spannedReset)?.spent
+        : got.lastSpent,
+      sameList: every ?? got.sameList ?? [],
+    };
   });
 
 /** The script on its own, to read and edit before anything is spoken. */
+/** One to choose, ready to go in the idea box. */
+export interface Idea {
+  title: string;
+  idea: string;
+}
+
+export interface FoundIdeas {
+  ideas: Idea[];
+  /** With a video, whether anything said in it could be made out. */
+  heard?: boolean;
+}
+
+const NO_IDEAS = "Restart the shorts engine to get ideas here.";
+
+/** A video to get ideas from. Answers with the id to ask with. */
+export async function sendIdeaVideo(file: File): Promise<string> {
+  const form = new FormData();
+  form.set("file", file, file.name);
+  const res = await fetch(`${BASE}/api/cartoon/ideas/video`, { method: "POST", body: form });
+  if (res.status === 404) throw new Error(NO_IDEAS);
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(detail.error || `The engine answered ${res.status}.`);
+  }
+  return ((await res.json()) as { video: string }).video;
+}
+
+/** Ideas that suit a formula. The rest is what a script would be asked for with. */
+export async function findIdeas(
+  ask: { wanted: string; moods: string[]; video?: string; not?: string[] } & Omit<Parameters<typeof writeCartoonScript>[0], "idea">,
+): Promise<FoundIdeas> {
+  try {
+    return await waitFor<FoundIdeas>("/api/cartoon/ideas", ask);
+  } catch (e) {
+    if (/404|not found/i.test((e as Error).message)) throw new Error(NO_IDEAS);
+    throw e;
+  }
+}
+
 export const writeCartoonScript = (body: {
+  style?: FilmStyle;
   idea: string;
   seconds: number;
   language: string;
+  /** Whose way the story is told: this channel's character, or the skill's own. */
+  formula?: Formula;
+  /** The formula itself, when somebody wrote it. */
+  own?: OwnFormula;
+  /** A voice for each person who talks. Only the `test` formula has any. */
+  voices?: RoleVoices;
   /** The channel's standing character. Empty means the engine's default. */
   character?: string;
   /** What they look like, in the person's words. Empty means the default look. */
@@ -805,12 +1096,38 @@ export interface CastEntry {
 }
 
 /** `usual` is the channel's own man, who is always there. */
-export const castImage = (id: string) => `${BASE}/api/cast/${encodeURIComponent(id)}/image`;
+export const castImage = (id: string, style: FilmStyle = "toon") =>
+  `${BASE}/api/cast/${encodeURIComponent(id)}/image${style === "toon" ? "" : `?style=${style}`}`;
 
-export async function getCast(): Promise<CastEntry[]> {
-  const res = await fetch(`${BASE}/api/cast`);
+export async function getCast(style: FilmStyle = "toon"): Promise<CastEntry[]> {
+  const res = await fetch(`${BASE}/api/cast?style=${style}`);
   if (!res.ok) throw new Error(`The engine answered ${res.status}.`);
   return ((await res.json()) as { items: CastEntry[] }).items;
+}
+
+/** The voices whose name, group or description has these words, found by the engine. */
+export async function searchVoices(text: string): Promise<ShortsVoice[]> {
+  const res = await fetch(`${BASE}/api/voices?q=${encodeURIComponent(text)}`);
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || `The engine answered ${res.status}.`);
+  const got = (await res.json()) as ShortsVoice[] | { items: ShortsVoice[] };
+  // An engine started before it could search sends every voice, as it always did.
+  if (Array.isArray(got)) throw new Error("Restart the shorts engine to search.");
+  return got.items;
+}
+
+/**
+ * The characters whose name or description has these words, found by the engine.
+ *
+ * `usual` is whether the channel's own man is one of them; he is not in the
+ * list. An engine started before it could search sends everybody and does not
+ * say, and that is not an answer to show as one.
+ */
+export async function searchCast(text: string, style: FilmStyle = "toon"): Promise<{ items: CastEntry[]; usual: boolean }> {
+  const res = await fetch(`${BASE}/api/cast?style=${style}&q=${encodeURIComponent(text)}`);
+  if (!res.ok) throw new Error(`The engine answered ${res.status}.`);
+  const got = (await res.json()) as { items: CastEntry[]; usual?: boolean };
+  if (got.usual === undefined) throw new Error("Restart the shorts engine to search.");
+  return { items: got.items, usual: got.usual };
 }
 
 export async function renameCast(id: string, name: string): Promise<CastEntry> {
@@ -843,14 +1160,20 @@ export async function deleteCast(id: string): Promise<void> {
  * `again` designs another from the same words. The first one stays in the list.
  */
 export const previewCharacter = async (body: {
+  style?: FilmStyle;
   character?: string;
   appearance?: string;
   /** One particular drawing from the list of them, by id. */
   cast?: string;
   again?: boolean;
+  /** One picture to draw them from, as a data URL. The answer's `appearance` is what was seen in it. */
+  pictures?: string[];
 }): Promise<CharacterPreview> => {
   try {
-    return await waitFor<CharacterPreview>("/api/cartoon/character", body);
+    const got = await waitFor<CharacterPreview>("/api/cartoon/character", body);
+    // One from before pictures leaves it out, and says only what it drew without it.
+    if (body.pictures?.length && !got.id) throw new Error("The shorts engine is an older version. Restart it, then try again.");
+    return got;
   } catch (e) {
     // An engine started before this existed has no such address.
     if (/answered 404|Route POST|Not Found/i.test((e as Error).message))
@@ -860,6 +1183,7 @@ export const previewCharacter = async (body: {
 };
 
 export const startCartoon = (body: {
+  style?: FilmStyle;
   idea: string;
   seconds: number;
   script?: string;
@@ -871,6 +1195,12 @@ export const startCartoon = (body: {
    * engine draws the first and speaks the rest over its frames.
    */
   languages?: string[];
+  /** Whose way the story is told: this channel's character, or the skill's own. */
+  formula?: Formula;
+  /** The formula itself, when somebody wrote it. */
+  own?: OwnFormula;
+  /** A voice for each person who talks. Only the `test` formula has any. */
+  voices?: RoleVoices;
   /**
    * Who the film is about: the channel's standing character, by name.
    *
@@ -894,6 +1224,8 @@ export const startCartoon = (body: {
    * is composed to keep that strip clear.
    */
   captionsAt?: "bottom" | "middle";
+  /** 9:16, 16:9 or both. With both it is drawn tall, then again wide. */
+  shapes?: Shape[];
   /**
    * A folder of your own for a copy of each finished video, one folder per
    * video under its own title — in its own language, for a film made in more
@@ -918,6 +1250,8 @@ export interface UnfinishedCartoon {
    * version is left, which is minutes rather than an hour.
    */
   stage: "animation" | "languages";
+  /** Not all spoken yet, so its length and frames are not known. */
+  voiced?: false;
   /** The language the picture was cut to. */
   language: string;
   /** Every other language asked for, and those already made. */
@@ -995,8 +1329,8 @@ export interface UnfinishedCartoons {
   batches: UnfinishedBatch[];
 }
 
-export const getUnfinishedCartoons = (): Promise<UnfinishedCartoons> =>
-  fetch(`${BASE}/api/cartoons/unfinished`).then(async (r) => {
+export const getUnfinishedCartoons = (style: FilmStyle = "toon"): Promise<UnfinishedCartoons> =>
+  fetch(`${BASE}/api/cartoons/unfinished?style=${style}`).then(async (r) => {
     // An engine from before this existed has no such route, and an empty list
     // is the honest answer: there is nothing it could offer to carry on.
     if (!r.ok) return { auto: false, items: [], batches: [] };
@@ -1035,13 +1369,32 @@ export interface CartoonIdea {
   script?: string;
   /** The title that came with that script. */
   title?: string;
+  /** Whose way the story is told: this channel's character, or the skill's own. */
+  formula?: Formula;
+  /** The formula itself, when somebody wrote it. */
+  own?: OwnFormula;
+  /** Its people's voices, when they are not the rest of the list's. */
+  voices?: RoleVoices;
+  /** What that script calls the main character, when the list says another name now. */
+  character?: string;
 }
 
+/** The ideas that are films now. None from an engine too old to say. */
+export const getIdeasMade = (style: FilmStyle = "toon"): Promise<string[]> =>
+  fetch(`${BASE}/api/cartoons/made?style=${style}`).then(async (r) => (r.ok ? ((await r.json()) as { ideas: string[] }).ideas : []));
+
 export const startCartoonBatch = (body: {
+  style?: FilmStyle;
   ideas: CartoonIdea[];
   seconds: number;
   language: string;
   languages?: string[];
+  /** Whose way the story is told: this channel's character, or the skill's own. */
+  formula?: Formula;
+  /** The formula itself, when somebody wrote it. */
+  own?: OwnFormula;
+  /** A voice for each person who talks. Only the `test` formula has any. */
+  voices?: RoleVoices;
   character?: string;
   appearance?: string;
   /** One particular drawing from the list of them, by id. */
@@ -1049,6 +1402,8 @@ export const startCartoonBatch = (body: {
   music?: MusicLevel;
   captions?: boolean;
   captionsAt?: "bottom" | "middle";
+  /** 9:16, 16:9 or both. With both it is drawn tall, then again wide. */
+  shapes?: Shape[];
   saveTo?: string;
   voice: { key: string; style?: string; energy?: number; pace?: string; mastering?: string };
 }) => post<{ jobId: string }>("/api/cartoons/batch", body);
@@ -1075,6 +1430,10 @@ export async function discardCartoonBatch(id: string): Promise<void> {
  */
 export const resumeCartoon = (id: string) =>
   post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/resume`, {});
+
+/** Draw a finished one again in 16:9. Its script, voice and sound are kept, and no tokens are spent. */
+export const makeCartoonWide = (id: string) =>
+  post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/wide`, {});
 
 /** Throw an unfinished one away, frames and all. */
 export async function discardCartoon(id: string): Promise<void> {
