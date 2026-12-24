@@ -41,6 +41,7 @@ import {
   type YoutubeAccount,
   type YoutubeDesk,
 } from "./youtube";
+import { KEYS_CHANGED } from "./AppKeys";
 
 /** One video's row: what it will be published as, and where it has got to. */
 interface Row {
@@ -120,6 +121,9 @@ export function Publish({ videos }: { videos: Publishable[] }) {
 
   useEffect(() => {
     void load();
+    const again = () => void load();
+    window.addEventListener(KEYS_CHANGED, again);
+    return () => window.removeEventListener(KEYS_CHANGED, again);
   }, [load]);
 
   /*
@@ -359,9 +363,8 @@ export function Publish({ videos }: { videos: Publishable[] }) {
         <p className="hint muted">Checking which accounts are connected…</p>
       ) : !desk.configured ? (
         <p className="note bad">
-          This build has no Google client to sign in as, so it cannot reach YouTube. Put a{" "}
-          <code>GOOGLE_CLIENT_ID</code> in <code>.env</code> and build again —{" "}
-          <code>.env.example</code> walks through making one.
+          There is no Google client ID yet, so it cannot reach YouTube. Add it in Settings, under
+          Publishing keys.
         </p>
       ) : (
         <>

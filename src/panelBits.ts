@@ -1,8 +1,8 @@
 /**
  * The small things both publishing panels need.
  *
- * There are two of them — YouTube through its API, Facebook and TikTok
- * through a browser — and they show the same rows: a still, a length, a
+ * There are two of them — YouTube and Facebook, each
+ * through its API — and they show the same rows: a still, a length, a
  * caption box that fits its text. Shared from here so the two cannot drift
  * into looking like different apps.
  */

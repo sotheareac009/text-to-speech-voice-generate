@@ -62,11 +62,12 @@ npm run dev
 
 Uploading needs your own Google client:
 
-1. Copy `.env.example` to `.env`.
-2. Follow the steps written inside it to get `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
-3. Start the app again. The keys are read when the app is built.
+1. Follow the steps written inside `.env.example` to get a client ID and a client secret.
+2. In the app, open **Settings**, then **Publishing keys**, paste them and press **Save**. They work at once.
 
-Never commit or share `.env`.
+To build an app that already has them, copy `.env.example` to `.env` and fill it in instead. Keys saved in Settings are used first. Never commit or share `.env`.
+
+Settings also keeps the keys of a Facebook app, and lists the Facebook Pages of each account you connect. On Shorts, Batch, Cartoon and 2D animation you then pick the Pages to post to.
 
 ## Build an installer
 

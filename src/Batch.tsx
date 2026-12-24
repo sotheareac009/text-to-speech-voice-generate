@@ -45,6 +45,8 @@ import {
   cancelJob,
   pickLanguages,
   filePath,
+  findShortIdeas,
+  type Idea,
   getShortsConfig,
   MOST_IDEAS,
   resumeRun,
@@ -58,6 +60,8 @@ import {
   type ShortVideo,
 } from "./shortsApi";
 import { StepLog } from "./StepLog";
+import { IdeaFinder, type Use } from "./IdeaFinder";
+import { useMadeIdeas } from "./useMadeIdeas.ts";
 import { follow } from "./jobs.ts";
 import { PauseButton, Unfinished, useUnfinished } from "./Unfinished";
 
@@ -292,6 +296,9 @@ export default function Batch() {
   const [lines, setLines] = useState<string[]>([]);
   const [progress, setProgress] = useState(0);
   const [rows, setRows] = useState<BatchStep[]>([]);
+  /** How many rows, from the top, the engine was given. The ones under them wait for another time. */
+  const [given, setGiven] = useState(0);
+  const madeIdeas = useMadeIdeas();
   const [videos, setVideos] = useState<ShortVideo[]>([]);
   const videoPage = usePaged(videos, PAGE_TILES);
   /** Whose token detail is open; one at a time. */
@@ -303,6 +310,8 @@ export default function Batch() {
   // row numbers on the page and the engine's own numbering are the same.
   const ready = ideas.map((idea) => idea.trim()).filter(Boolean).slice(0, MOST_IDEAS);
   const full = ideas.length >= MOST_IDEAS;
+  /** What the counts on the page are about: the ones being made, or the whole list before it starts. */
+  const count = running && given ? given : ready.length;
   /*
    * Every language a run will make, and the one each script is written in —
    * the engine's own rule, repeated so the page counts the same videos the
@@ -390,21 +399,37 @@ export default function Batch() {
   const transitionLabel = TRANSITIONS.find((one) => one.key === transition)?.label ?? transition;
   const captionLabel = CAPTION_STYLES.find((one) => one.key === capStyle)?.label ?? capStyle;
 
-  async function onStart() {
-    if (!ready.length || running) return;
+  /** The rows with something still to make: what is typed, and not the ones that came out. */
+  const waiting = ready.filter((idea) => !rows.some((row) => row?.state === "done" && row.idea === idea));
+
+  /** The chosen ones onto the list, or made straight away with the rest of the list left under them. */
+  function takeIdeas(chosen: Idea[], how: Use) {
+    const picked = chosen.map((one) => one.idea).slice(0, MOST_IDEAS - waiting.length);
+    if (!picked.length) return;
+    if (how === "make") return void onStart(picked, waiting);
+    // What came out leaves, so that starting the list does not make it again.
+    setRows([]);
+    setIdeas([...waiting, ...picked]);
+    setFocusAt(waiting.length);
+  }
+
+  async function onStart(making = ready, later: string[] = []) {
+    if (!making.length || running) return;
     setError("");
     setLines([]);
     setProgress(0);
     // The empty rows go now, so what is on the page is the queue: row three
     // is the engine's third video, whatever was typed and deleted above it.
-    setIdeas(ready);
+    setIdeas([...making, ...later]);
+    setGiven(making.length);
+    madeIdeas.sent(making);
     setRows([]);
     setVideos([]);
     setFailed([]);
     setRunning(true);
     try {
       const { jobId: id } = await startBatch({
-        ideas: ready,
+        ideas: making,
         seconds,
         tone,
         language,
@@ -445,6 +470,7 @@ export default function Batch() {
       const { jobId: id, run } = await resumeRun(waiting.id);
       const asked = run.request.ideas ?? [];
       setIdeas(asked);
+      setGiven(asked.length);
       setLangs(pickLanguages(run.request.languages ?? [], run.request.language ?? language));
       setRows([]);
       setFailed([]);
@@ -488,6 +514,7 @@ export default function Batch() {
       if (data.video) {
         const made = data.video;
         setVideos((prev) => (prev.some((v) => v.file === made.file) ? prev : [...prev, made]));
+        madeIdeas.refresh();
       }
     });
     source.addEventListener("done", (e) => {
@@ -571,20 +598,29 @@ export default function Batch() {
             : "One idea, one video. Add as many as you like; they are written and rendered one at a time, in the order they are in here."
         }
         aside={
-          ready.length ? (
+          count ? (
             <span className="count">
-              {ready.length} idea{ready.length > 1 ? "s" : ""}
+              {count} idea{count > 1 ? "s" : ""}
             </span>
           ) : undefined
         }
       >
+        <IdeaFinder
+          page="batch" noScripts several room={MOST_IDEAS - waiting.length}
+          formula={`${lengthLabel(seconds)}, ${tone.toLowerCase()}`}
+          isMade={madeIdeas.isMade} one="video" many="videos" written={false}
+          disabled={running || blocked}
+          onFind={(ask) => findShortIdeas({ ...ask, not: [...madeIdeas.had(), ...ask.not, ...ready], seconds, tone, language })}
+          onUse={takeIdeas}
+        />
+        <p className="idea-own">Your list of ideas</p>
         <ol className="idea-list">
           {ideas.map((idea, i) => {
             const row = rows[i];
             // Its state outlives the batch: a finished list still shows which
             // ones came out and which did not, so there is something to act
             // on rather than a log to re-read.
-            const state: RowState | null = row?.state ?? (running ? "queued" : null);
+            const state: RowState | null = row?.state ?? (running && i < given ? "queued" : null);
             return (
               <li key={i} className={`idea-row ${state ?? ""}`}>
                 <span className="idea-n">{i + 1}</span>
@@ -671,7 +707,7 @@ export default function Batch() {
         )}
 
         <p className="hint muted">
-          {ready.length === 0 ? (
+          {count === 0 ? (
             <>
               Type an idea above, or paste a whole list into one row — it splits itself into a
               row each, bullets and numbers removed. Up to {MOST_IDEAS}.
@@ -680,21 +716,21 @@ export default function Batch() {
             <>
               {manyLangs ? (
                 <>
-                  {ready.length} idea{ready.length > 1 ? "s" : ""} in {wanted.length} languages —{" "}
+                  {count} idea{count > 1 ? "s" : ""} in {wanted.length} languages —{" "}
                   <strong>
-                    {ready.length * wanted.length} video
-                    {ready.length * wanted.length > 1 ? "s" : ""}
+                    {count * wanted.length} video
+                    {count * wanted.length > 1 ? "s" : ""}
                   </strong>{" "}
                   ({wanted.join(", ")}) at {lengthLabel(seconds)} each.
                 </>
               ) : (
                 <>
-                  {ready.length} video{ready.length > 1 ? "s" : ""} at {lengthLabel(seconds)} each
+                  {count} video{count > 1 ? "s" : ""} at {lengthLabel(seconds)} each
                 </>
               )}{" "}
               — about {plannedScenes(seconds)} pictures per idea
               {manyLangs ? ", drawn once and shared by its languages" : ""}, so roughly{" "}
-              <strong>{spell(each * ready.length)}</strong> of rendering on this Mac. Each one
+              <strong>{spell(each * count)}</strong> of rendering on this Mac. Each one
               lands in the Shorts library as it finishes, so you can start posting before the
               last one is done.
             </>
@@ -1025,7 +1061,7 @@ export default function Batch() {
         <div className="setup-row" style={{ marginTop: 0 }}>
           <button
             className="btn primary"
-            onClick={onStart}
+            onClick={() => void onStart()}
             disabled={!ready.length || running || blocked || !!offline}
           >
             {running

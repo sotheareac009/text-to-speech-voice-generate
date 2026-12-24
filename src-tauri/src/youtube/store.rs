@@ -108,8 +108,13 @@ pub fn save(data: &Path, account: &StoredAccount) -> Result<(), String> {
         .map_err(|_| "Could not write that account down.".to_string())?;
 
     let target = file(data, &account.id);
-    let temp = target.with_extension("json.part");
+    write_private(&target, &blob).map_err(|err| format!("Could not save the account: {err}"))
+}
 
+/// Write a file only this person can read, all of it or none of it.
+pub fn write_private(target: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let temp = target.with_extension("json.part");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -117,18 +122,8 @@ pub fn save(data: &Path, account: &StoredAccount) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    {
-        use std::io::Write;
-        let mut handle = options
-            .open(&temp)
-            .map_err(|err| format!("Could not open the account file: {err}"))?;
-        handle
-            .write_all(blob.as_bytes())
-            .map_err(|err| format!("Could not save the account: {err}"))?;
-    }
-    std::fs::rename(&temp, &target)
-        .map_err(|err| format!("Could not save the account: {err}"))?;
-    Ok(())
+    options.open(&temp)?.write_all(text.as_bytes())?;
+    std::fs::rename(&temp, target)
 }
 
 /// Forget an account on this machine. A file that is already gone is not a

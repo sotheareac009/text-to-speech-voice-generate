@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { Block } from "./Block";
 import WhenPick from "./When";
 import { GAPS, gapHours, tomorrowMorning, whenReads } from "./clock";
-import { type ShortVideo } from "./shortsApi";
+import { Dropdown } from "./Dropdown";
+import { everyPage, facebookDesk, facebookPages, facebookPublish, type FacebookPage } from "./facebookApi";
+import { cartoonPath, filePath } from "./shortsApi";
 import { clock, grow, stillOf } from "./panelBits";
-import { draftFor, DESCRIPTION_MAX, TITLE_MAX } from "./youtube";
+import { draftFor, DESCRIPTION_MAX, TITLE_MAX, type Publishable } from "./youtube";
 import {
   shotUrl,
   socialClose,
@@ -22,20 +27,16 @@ import {
 } from "./socialApi";
 
 /**
- * Posting the same shorts to Facebook and TikTok.
+ * Posting what was made to Facebook: shorts, cartoons and 2D animations.
  *
- * Kept apart from the YouTube panel on purpose, because the two work in
- * genuinely different ways and pretending otherwise would be a lie told by a
- * user interface. YouTube is an API call: it happens silently, in the
- * background, and it either worked or it did not. These two have no API an
- * individual can reach — both gate uploading behind an app review with a
- * business verification behind it — so the engine opens a real browser
- * window and uses the page a person would use.
+ * With an account connected in Settings, the Pages are chosen here from a
+ * list and posted to directly, through Facebook's own API.
  *
- * That window being visible is the design, not a limitation. It is the
- * person's own account; they can watch it, stop it, and above all it is where
- * they choose which Page or which account this is going out as. This app
- * never touches that choice.
+ * Without one, a short can still go through a real browser window that the
+ * engine opens, using the page a person would use. That window being visible
+ * is the design: it is the person's own account, and it is where they choose
+ * which Page this is going out as. The engine only finds shorts that way, so
+ * for the others the panel says where to connect instead.
  */
 
 interface Row {
@@ -44,7 +45,7 @@ interface Row {
   description: string;
 }
 
-/** The mark beside each platform, and what it means. */
+/** The mark beside each post, and what it means. */
 const STATE_WORD: Record<Target["state"], string> = {
   waiting: "waiting",
   going: "going",
@@ -54,7 +55,33 @@ const STATE_WORD: Record<Target["state"], string> = {
   stopped: "stopped",
 };
 
-export function Social({ videos }: { videos: ShortVideo[] }) {
+/** One video on its way to one Page, without a browser. */
+interface PagePost {
+  page: string;
+  name: string;
+  state: "waiting" | "going" | "done" | "processing" | "unsure" | "failed" | "stopped";
+  url?: string;
+  at?: number;
+  why?: string;
+  /** Sent as private. */
+  draft?: boolean;
+}
+/** Not to be sent again by the same button: it is up, or may be. A private
+    one does not stand in the way of posting it in public. */
+const isUp = (post: PagePost | undefined, draft: boolean) =>
+  !!post && (draft || !post.draft) && ["done", "processing", "unsure"].includes(post.state);
+
+const PAGES_KEPT = "facebook.pages";
+function keptPages(): string[] {
+  try {
+    const got = JSON.parse(localStorage.getItem(PAGES_KEPT) ?? "[]") as unknown;
+    return Array.isArray(got) ? got.filter((one) => typeof one === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function Social({ videos }: { videos: Publishable[] }) {
   const [where, setWhere] = useState<SocialPlatform[]>([]);
   const [going, setGoing] = useState<Record<string, boolean>>({});
   const [rows, setRows] = useState<Record<string, Row>>({});
@@ -65,15 +92,42 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
   const [problem, setProblem] = useState("");
   const [run, setRun] = useState<SocialRun | null>(null);
 
+  /* Facebook without the browser: the Pages there are, the ones chosen, and
+     how each post is doing, by the video's file. */
+  const [pages, setPages] = useState<FacebookPage[]>([]);
+  /** Whether it is known yet if there are any. */
+  const [looked, setLooked] = useState(false);
+  const [pageIds, setPageIds] = useState(keptPages);
+  const [pagePosts, setPagePosts] = useState<Record<string, PagePost[]>>({});
+  const [paging, setPaging] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const stopPages = useRef(false);
+  const direct = pages.length > 0;
+  /** Of the one being sent now, 0 to 100. */
+  const [upTo, setUpTo] = useState(0);
+  useEffect(() => {
+    if (!paging) return;
+    const off = listen<{ sent: number; total: number }>("facebook://progress", ({ payload }) =>
+      setUpTo(Math.round((100 * payload.sent) / Math.max(1, payload.total))),
+    );
+    return () => void off.then((stop) => stop());
+  }, [paging]);
+  const chosenPages = pages.filter((one) => pageIds.includes(one.id));
+
   const [later, setLater] = useState(false);
+  /** Whether this app can keep a video private, and whether that is wanted. */
+  const [canHide, setCanHide] = useState(false);
+  const [hide, setHide] = useState(false);
+  /** With a time to go public at, Facebook keeps it hidden until then by itself. */
+  const hidden = direct && canHide && hide;
+  const draft = hidden && !later;
   const [first, setFirst] = useState(tomorrowMorning);
   const [gap, setGap] = useState(GAPS[0].key);
-  const [ai, setAi] = useState(true);
 
   const load = useCallback(async () => {
     try {
       const now = await socialState();
-      setWhere(now.platforms);
+      setWhere(now.platforms.filter((one) => one.key === "facebook"));
       // A run that was already going when this panel appeared — the page was
       // re-opened, or another part of the app started it. Watching it is the
       // whole point of the panel, so it picks it up rather than sitting idle
@@ -90,6 +144,32 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
     void load();
   }, [load]);
 
+  // Again each time this page is come back to: Settings is where they change.
+  useEffect(() => {
+    if (!isTauri()) return setLooked(true);
+    // Chosen on another page of the app, perhaps.
+    setPageIds(keptPages());
+    let gone = false;
+    void (async () => {
+      try {
+        const { accounts, drafts } = await facebookDesk();
+        if (gone) return;
+        setCanHide(!!drafts);
+        setPages(everyPage(accounts));
+        setLooked(true);
+        // What was kept will do if Facebook does not answer.
+        const now = await Promise.all(accounts.map((one) => facebookPages(one.id).catch(() => one)));
+        if (!gone) setPages(everyPage(now));
+      } catch {
+        // An app from before this: the browser way is still there.
+        setLooked(true);
+      }
+    })();
+    return () => {
+      gone = true;
+    };
+  }, []);
+
   /* While a window is open, somebody is probably signing in to it. Ask every
      few seconds so "not signed in" turns into "signed in" by itself, rather
      than only after the panel happens to be refreshed. */
@@ -104,14 +184,14 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
      rebuilding it on every render would undo what was typed. */
   useEffect(() => {
     setRows((was) => {
-      const next: Record<string, Row> = {};
+      if (videos.every((video) => was[video.file])) return was;
+      // Those no longer handed over are kept: on the Cartoon page that is
+      // somebody looking at another film for a moment.
+      const next = { ...was };
       for (const video of videos) {
-        const draft = draftFor(video);
-        next[video.file] = was[video.file] ?? {
-          picked: true,
-          title: draft.title,
-          description: draft.description,
-        };
+        if (was[video.file]) continue;
+        const { title, description } = draftFor(video);
+        next[video.file] = { picked: true, title, description };
       }
       return next;
     });
@@ -179,22 +259,87 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
     }
   }
 
+  function pickPage(id: string) {
+    const next = pageIds.includes(id) ? pageIds.filter((one) => one !== id) : [...pageIds, id];
+    setPageIds(next);
+    try {
+      localStorage.setItem(PAGES_KEPT, JSON.stringify(next));
+    } catch {
+      /* storage off: chosen for this time only */
+    }
+  }
+
+  /** One video to one Page at a time. What went wrong with one stops no other. */
+  async function sendToPages(posts: { file: string; from?: "cartoons"; title: string; description: string; at?: number }[]) {
+    const to = chosenPages;
+    const put = (file: string, page: string, over: Partial<PagePost>) =>
+      setPagePosts((was) => ({
+        ...was,
+        [file]: (was[file] ?? []).map((one) => (one.page === page ? { ...one, ...over } : one)),
+      }));
+    const left = posts.flatMap((post) =>
+      to.filter((page) => !isUp(pagePosts[post.file]?.find((one) => one.page === page.id), draft)).map((page) => ({ post, page })),
+    );
+    if (!left.length) return;
+    stopPages.current = false;
+    setStopping(false);
+    setPaging(true);
+    setPagePosts((was) => {
+      const next = { ...was };
+      for (const { post, page } of left) {
+        next[post.file] = [
+          ...(next[post.file] ?? []).filter((one) => one.page !== page.id),
+          { page: page.id, name: page.name, state: "waiting", at: post.at, draft },
+        ];
+      }
+      return next;
+    });
+    try {
+      for (const { post, page } of left) {
+        if (stopPages.current) {
+          put(post.file, page.id, { state: "stopped" });
+          continue;
+        }
+        setUpTo(0);
+        put(post.file, page.id, { state: "going" });
+        try {
+          const caption = [post.title.trim(), post.description.trim()].filter(Boolean).join("\n\n");
+          const path = post.from === "cartoons" ? (await cartoonPath(post.file)).path : await filePath(post.file);
+          const got = await facebookPublish({
+            pageId: page.id, filePath: path, title: post.title, caption, publishAt: post.at, draft,
+          });
+          put(post.file, page.id, { state: got.state, url: got.url ?? undefined, why: got.why ?? undefined });
+        } catch (e) {
+          put(post.file, page.id, { state: "failed", why: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    } finally {
+      setPaging(false);
+    }
+  }
+
+  /** Facebook, once somewhere on it is chosen: a Page, or the browser way. */
+  const sending = direct ? where.filter(() => chosenPages.length > 0) : where.filter((one) => going[one.key]);
+
+  const aimed = direct ? chosenPages.length > 0 : sending.length > 0;
+
   async function send() {
     setProblem("");
     const posts = videos
       .filter((video) => rows[video.file]?.picked)
       .map((video) => ({
         file: video.file,
+        from: video.from,
         title: rows[video.file].title,
         description: rows[video.file].description,
       }));
-    const platforms = where.filter((one) => going[one.key]).map((one) => one.key);
     const times = later
       ? posts.map((_, i) => Date.parse(first) + i * gapHours(gap) * 3_600_000)
       : undefined;
 
+    if (direct) return sendToPages(posts.map((post, i) => ({ ...post, at: times?.[i] })));
     try {
-      await socialPublish({ posts, platforms, times, aiLabel: ai });
+      await socialPublish({ posts, platforms: sending.map((one) => one.key), times });
       setBusy(true);
       setRun(null);
     } catch (e) {
@@ -203,11 +348,23 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
   }
 
   if (videos.length === 0) return null;
+  if (!direct && videos.some((video) => video.from === "cartoons")) {
+    if (!looked) return null;
+    return (
+      <Block fold title="Publish to Facebook" note="Straight to the Pages you pick.">
+        <p className="note">Connect your Facebook account in Settings, under Facebook Pages. Then you can pick your Pages here.</p>
+      </Block>
+    );
+  }
 
   const chosen = videos.filter((video) => rows[video.file]?.picked);
-  const sending = where.filter((one) => going[one.key]);
   const many = videos.length > 1;
-  const unsigned = sending.filter((one) => !one.signedIn);
+  const unsigned = !direct && sending.some((one) => !one.signedIn);
+  const active = busy || paging;
+  /* How many posts the button makes. Those that are up already are not made again. */
+  const count = direct
+    ? chosen.reduce((n, video) => n + chosenPages.filter((page) => !isUp(pagePosts[video.file]?.find((one) => one.page === page.id), draft)).length, 0)
+    : chosen.length * sending.length;
 
   /* The same guard the YouTube panel has: a time that has gone would not be
      refused by either of these, it would simply post now. */
@@ -227,12 +384,9 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
   const spread = lastAt > startsAt;
 
   /*
-   * A schedule one of these will not take.
-   *
-   * Each has its own window — TikTok is generally ten days, Facebook about a
-   * month, and both refuse anything in the next quarter of an hour — and the
-   * engine checks again before it opens a browser. Checked here too, because
-   * the alternative is filling in a date, pressing the button and being told
+   * A schedule Facebook will not take: more than about a month ahead, or
+   * almost at once. It is checked again before anything is sent, and here
+   * because the alternative is filling in a date, pressing the button and being told
    * no. Both ends matter: a run spread a day apart can start inside the
    * window and finish outside it.
    */
@@ -253,85 +407,100 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
   })();
 
   const wrong = tooLate || outside;
-  const ready = chosen.length > 0 && sending.length > 0 && !wrong && !busy;
+  const ready = count > 0 && !wrong && !active;
 
   return (
     <Block
       fold
-      title="Publish to Facebook and TikTok"
-      note="Posted in a browser window you can watch — and where you pick the account."
-      aside={busy ? <span className="count">posting…</span> : undefined}
+      title="Publish to Facebook"
+      note={direct ? "Straight to the Pages you pick." : "Posted in a browser window you can watch — and where you pick the account."}
+      aside={active ? <span className="count">posting…</span> : undefined}
     >
       {/* ── where it goes ─────────────────────────────────────────────── */}
-      <div className="soc-where">
-        {where.map((one) => (
-          <div
-            key={one.key}
-            className={going[one.key] ? "soc-card on" : "soc-card"}
-          >
-            <button
-              className="soc-pick"
-              disabled={busy}
-              onClick={() => setGoing((was) => ({ ...was, [one.key]: !was[one.key] }))}
-            >
-              {/* Ticked or not, the box is there — an affordance that only
-                  appears once used is one nobody finds. */}
-              <span className="soc-dot">{going[one.key] ? "✓" : ""}</span>
-              <span className="soc-name">{one.label}</span>
-              <span className={one.signedIn ? "soc-said in" : "soc-said out"}>
-                {one.signedIn ? "signed in" : "not signed in"}
-              </span>
-            </button>
-            <div className="soc-acts">
-              <button
-                className="btn ghost tiny"
-                disabled={busy || opening === one.key}
-                onClick={() => void open(one.key)}
-              >
-                {opening === one.key
-                  ? "Opening…"
-                  : one.signedIn
-                    ? "Open to switch account"
-                    : `Sign in to ${one.label}`}
-              </button>
-              {one.open && (
-                <button
-                  className="btn ghost tiny"
-                  disabled={busy}
-                  onClick={() => void socialClose(one.key).then(load)}
-                >
-                  Close window
-                </button>
-              )}
-              {one.signedIn &&
-                (forgetting === one.key ? (
-                  <button
-                    className="btn danger tiny"
-                    disabled={busy}
-                    onClick={() => void forget(one.key)}
-                  >
-                    Really sign out?
-                  </button>
-                ) : (
-                  <button
-                    className="icon-btn"
-                    title={`Forget this ${one.label} sign-in`}
-                    disabled={busy}
-                    onClick={() => void forget(one.key)}
-                  >
-                    ✕
-                  </button>
-                ))}
-            </div>
+      {direct ? (
+        <>
+          <div className="field" style={{ marginTop: 0 }}>
+            <span>Pages</span>
+            <Dropdown
+              label="Facebook Pages to post to" many empty="Choose Pages" disabled={active}
+              options={pages.map((page) => ({ key: page.id, label: page.name, note: page.category ?? undefined, face: page.picture }))}
+              value={chosenPages.map((page) => page.id)}
+              onPick={pickPage}
+            />
           </div>
-        ))}
-      </div>
-
-      <p className="hint muted soc-how">
-        Sign in once in the window that opens, and switch to the Page or account you want to
-        post as — this app never changes that for you. The sign-in is kept for good after
-        that; nothing but ✕ undoes it.
-      </p>
+          <p className="hint muted soc-how">Your Pages come from Settings, where you can connect more.</p>
+        </>
+      ) : (
+        <>
+          <div className="soc-where">
+            {where.map((one) => (
+              <div
+                key={one.key}
+                className={going[one.key] ? "soc-card on" : "soc-card"}
+              >
+                <button
+                  className="soc-pick"
+                  disabled={active}
+                  onClick={() => setGoing((was) => ({ ...was, [one.key]: !was[one.key] }))}
+                >
+                  {/* Ticked or not, the box is there — an affordance that only
+                      appears once used is one nobody finds. */}
+                  <span className="soc-dot">{going[one.key] ? "✓" : ""}</span>
+                  <span className="soc-name">{one.label}</span>
+                  <span className={one.signedIn ? "soc-said in" : "soc-said out"}>
+                    {one.signedIn ? "signed in" : "not signed in"}
+                  </span>
+                </button>
+                <div className="soc-acts">
+                  <button
+                    className="btn ghost tiny"
+                    disabled={busy || opening === one.key}
+                    onClick={() => void open(one.key)}
+                  >
+                    {opening === one.key
+                      ? "Opening…"
+                      : one.signedIn
+                        ? "Open to switch account"
+                        : `Sign in to ${one.label}`}
+                  </button>
+                  {one.open && (
+                    <button
+                      className="btn ghost tiny"
+                      disabled={busy}
+                      onClick={() => void socialClose(one.key).then(load)}
+                    >
+                      Close window
+                    </button>
+                  )}
+                  {one.signedIn &&
+                    (forgetting === one.key ? (
+                      <button
+                        className="btn danger tiny"
+                        disabled={busy}
+                        onClick={() => void forget(one.key)}
+                      >
+                        Really sign out?
+                      </button>
+                    ) : (
+                      <button
+                        className="icon-btn"
+                        title={`Forget this ${one.label} sign-in`}
+                        disabled={busy}
+                        onClick={() => void forget(one.key)}
+                      >
+                        ✕
+                      </button>
+                    ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="hint muted soc-how">
+            Sign in once in the window that opens, and switch to the Page you want to post as — this app never changes
+            that for you. Or connect your account in Settings, and pick your Pages here instead.
+          </p>
+        </>
+      )}
 
       {problem && <p className="note bad">{problem}</p>}
 
@@ -344,7 +513,7 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
           return (
             <div key={video.file} className="yt-item">
               <div className="yt-thumb">
-                <video src={stillOf(video.file)} muted playsInline preload="metadata" />
+                <video src={stillOf(video.file, video.from)} muted playsInline preload="metadata" />
                 <span className="yt-dur">{clock(video.seconds)}</span>
               </div>
               <div className="yt-fields">
@@ -353,7 +522,7 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
                     <input
                       type="checkbox"
                       checked={row.picked}
-                      disabled={busy}
+                      disabled={active}
                       onChange={(e) => edit(video.file, { picked: e.target.checked })}
                     />
                     <span>{row.picked ? "Sending this one" : "Skipping this one"}</span>
@@ -367,7 +536,7 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
                     type="text"
                     value={row.title}
                     maxLength={TITLE_MAX}
-                    disabled={busy}
+                    disabled={active}
                     onChange={(e) => edit(video.file, { title: e.target.value })}
                   />
                 </label>
@@ -379,7 +548,7 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
                     className="yt-text"
                     value={row.description}
                     maxLength={DESCRIPTION_MAX}
-                    disabled={busy}
+                    disabled={active}
                     onChange={(e) => {
                       grow(e.target);
                       edit(video.file, { description: e.target.value });
@@ -388,8 +557,9 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
                 </label>
 
                 {/* Where this one got to, once a run is on. */}
-                {mine.length > 0 && (
+                {(mine.length > 0 || !!pagePosts[video.file]?.length) && (
                   <div className="soc-states">
+                    {pagePosts[video.file]?.map((post) => <PageMark key={post.page} post={post} upTo={upTo} />)}
                     {mine.map((target) => (
                       <Mark key={target.platform} target={target} />
                     ))}
@@ -404,19 +574,33 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
       {/* ── when ──────────────────────────────────────────────────────── */}
       <div className="yt-foot">
         <div className="yt-set">
+          {direct && canHide && (
+            <div className="field" style={{ marginTop: 0 }}>
+              <span>Who can see it</span>
+              <div className="segmented small">
+                <button className={hidden ? "seg" : "seg active"} disabled={active} onClick={() => setHide(false)}>
+                  Public
+                </button>
+                <button className={hidden ? "seg active" : "seg"} disabled={active} onClick={() => setHide(true)}>
+                  Private
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="field" style={{ marginTop: 0 }}>
             <span>When</span>
             <div className="segmented small">
               <button
                 className={later ? "seg" : "seg active"}
-                disabled={busy}
+                disabled={active}
                 onClick={() => setLater(false)}
               >
                 Now
               </button>
               <button
                 className={later ? "seg active" : "seg"}
-                disabled={busy}
+                disabled={active}
                 onClick={() => setLater(true)}
               >
                 Schedule
@@ -428,7 +612,7 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
             <WhenPick
               label={chosen.length > 1 ? "First one goes out" : "Goes out"}
               value={first}
-              disabled={busy}
+              disabled={active}
               onChange={setFirst}
             />
           )}
@@ -437,7 +621,7 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
             <div className="field" style={{ marginTop: 0 }}>
               <span>Then</span>
               <span className="select-wrap">
-                <select value={gap} disabled={busy} onChange={(e) => setGap(e.target.value)}>
+                <select value={gap} disabled={active} onChange={(e) => setGap(e.target.value)}>
                   {GAPS.map((one) => (
                     <option key={one.key} value={one.key}>
                       {one.label}
@@ -448,33 +632,32 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
             </div>
           )}
 
-          <div className="field" style={{ marginTop: 0 }}>
-            <span>Made with AI</span>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={ai}
-                disabled={busy}
-                onChange={(e) => setAi(e.target.checked)}
-              />
-              <span>{ai ? "Yes" : "No"}</span>
-            </label>
-          </div>
-
           <div className="yt-go">
-            {busy ? (
-              <button className="btn ghost" onClick={() => void socialStop()}>
-                Stop
+            {active ? (
+              <button
+                className="btn ghost"
+                disabled={stopping && !busy}
+                onClick={() => {
+                  if (busy) void socialStop();
+                  stopPages.current = true;
+                  if (paging) setStopping(true);
+                }}
+              >
+                {stopping ? "Stopping…" : "Stop"}
               </button>
             ) : (
               <button className="btn primary" disabled={!ready} onClick={() => void send()}>
-                {sending.length === 0
-                  ? "Pick where it goes"
+                {!aimed
+                  ? direct ? "Choose Pages" : "Pick where it goes"
                   : chosen.length === 0
                     ? "Nothing chosen"
-                    : later
-                      ? `Schedule ${chosen.length * sending.length}`
-                      : `Post ${chosen.length * sending.length}`}
+                    : !count
+                      ? draft ? "Sent" : "Posted"
+                      : later
+                        ? `Schedule ${count}`
+                        : draft
+                          ? `Send ${count} as private`
+                          : `Post ${count}`}
               </button>
             )}
           </div>
@@ -484,22 +667,29 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
           <span className={wrong ? "yt-mean bad" : "yt-mean"}>
             {wrong ? (
               wrong
-            ) : sending.length === 0 ? (
-              "Choose Facebook, TikTok or both above."
+            ) : !aimed ? (
+              direct ? "Choose one Page or more above." : "Choose Facebook above."
+            ) : direct ? (
+              !chosen.length
+                ? "Tick a video to send."
+                : !count
+                  ? "Already on the Pages you chose."
+                  : draft
+                    ? `Goes to ${chosenPages.length === 1 ? chosenPages[0].name : `${chosenPages.length} Facebook Pages`} as a draft. Only people who manage the Page can see it, until you publish it from Meta Business Suite. Keep the app open until it is sent.`
+                    : `Goes to ${chosenPages.length === 1 ? chosenPages[0].name : `${chosenPages.length} Facebook Pages`}${
+                      later ? `${hidden ? ", private at first, then" : ","} public ${spread ? "from" : "on"} ${whenReads(startsAt)}${spread ? ` to ${whenReads(lastAt)}` : ""}` : " straight away"
+                    }. Keep the app open until it is sent.`
             ) : (
               <>
-                {`A browser window opens and posts ${chosen.length === 1 ? "it" : `each of the ${chosen.length}`} to ${names(sending)}`}
+                {`A browser window opens and posts ${chosen.length === 1 ? "it" : `each of the ${chosen.length}`} to Facebook`}
                 {later
                   ? `, set to go public ${spread ? "from" : "on"} ${whenReads(startsAt)}`
                   : ", straight away"}
                 {spread ? `, the last on ${whenReads(lastAt)}` : ""}
                 {". Anything it asks on the way is answered for you. Leave the window " +
                   "alone while it works — you can stop it at any point."}
-                {unsigned.length > 0 && (
-                  <strong className="soc-warn">
-                    {" "}
-                    Sign in to {names(unsigned)} first, or it will stop at the sign-in page.
-                  </strong>
+                {unsigned && (
+                  <strong className="soc-warn"> Sign in to Facebook first, or it will stop at the sign-in page.</strong>
                 )}
               </>
             )}
@@ -521,12 +711,35 @@ export function Social({ videos }: { videos: ShortVideo[] }) {
   );
 }
 
+/** One Page's outcome for one video. */
+function PageMark({ post, upTo }: { post: PagePost; upTo: number }) {
+  const word = {
+    waiting: "waiting", going: upTo < 100 ? `sending ${upTo}%` : "Facebook is preparing it", done: post.draft ? "private draft" : post.at ? "scheduled" : "posted",
+    processing: post.draft ? "private draft, Facebook is preparing it" : post.at ? "scheduled" : "sent, Facebook is preparing it", unsure: "check it", failed: "not posted", stopped: "stopped",
+  }[post.state];
+  const { url } = post;
+  return (
+    <span className={`soc-state ${post.state === "processing" ? "done" : post.state}`} role="status">
+      <b>{post.name}</b>
+      <i>
+        {word}
+        {post.at && (post.state === "done" || post.state === "processing") ? ` · ${whenReads(post.at)}` : ""}
+      </i>
+      {post.why && <span className="soc-why">{post.why}</span>}
+      {url && !post.at && !post.draft && (
+        <button type="button" className="soc-shot" onClick={() => void openUrl(url)}>
+          see it
+        </button>
+      )}
+    </span>
+  );
+}
+
 /** One platform's outcome for one video. */
 function Mark({ target }: { target: Target }) {
-  const label = target.platform === "tiktok" ? "TikTok" : "Facebook";
   return (
     <span className={`soc-state ${target.state}`}>
-      <b>{label}</b>
+      <b>Facebook</b>
       <i>
         {target.state === "going" && target.step ? target.step : STATE_WORD[target.state]}
         {target.at && target.state === "done" ? ` · ${whenReads(target.at)}` : ""}
@@ -542,7 +755,3 @@ function Mark({ target }: { target: Target }) {
     </span>
   );
 }
-
-/** "Facebook and TikTok", or just the one. */
-const names = (list: SocialPlatform[]) =>
-  list.length === 2 ? `${list[0].label} and ${list[1].label}` : (list[0]?.label ?? "nowhere");

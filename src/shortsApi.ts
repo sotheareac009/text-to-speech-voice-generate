@@ -86,6 +86,8 @@ export interface ShortVideo {
   created: number;
   /** Everything the video was made with — saved beside it by the engine. */
   request?: {
+    /** What it was asked for with. Not on one from before that was kept. */
+    idea?: string;
     script: Script;
     /** The language the script itself was written in. */
     language?: string;
@@ -170,6 +172,35 @@ export const getShortsPage = (
         : got,
     );
 
+/** The person pressed Cancel. Nothing to report. */
+export class Stopped extends Error {
+  constructor() {
+    super("Cancelled.");
+  }
+}
+
+/** Whether something slow is to go on, wait or stop. One for everything a press of a button starts. */
+export class Hold {
+  state: "going" | "paused" | "stopped" = "going";
+  private waiting: (() => void)[] = [];
+  private readonly tell: (state: Hold["state"]) => void;
+
+  constructor(tell: (state: Hold["state"]) => void) {
+    this.tell = tell;
+  }
+
+  set(state: Hold["state"]) {
+    if (state === this.state || this.state === "stopped") return;
+    this.state = state;
+    this.tell(state);
+    for (const wake of this.waiting.splice(0)) wake();
+  }
+
+  changed(): Promise<void> {
+    return new Promise((wake) => this.waiting.push(wake));
+  }
+}
+
 /**
  * Start a slow call and wait for its answer by asking, not by holding.
  *
@@ -179,11 +210,37 @@ export const getShortsPage = (
  * engine now answers immediately with an id and keeps the result until it is
  * collected.
  */
-async function waitFor<T>(path: string, body: unknown): Promise<T> {
-  const { workId } = await post<{ workId: string }>(path, body);
-  const until = Date.now() + 20 * 60_000;
+async function waitFor<T>(path: string, body: unknown, hold?: Hold): Promise<T> {
+  let workId = "";
+  let until = 0;
+  const tell = (what: string, method = "POST") => fetch(`${BASE}/api/work/${workId}${what}`, { method });
   for (;;) {
-    await new Promise((r) => setTimeout(r, 1500));
+    if (hold?.state === "stopped") {
+      if (workId) await tell("", "DELETE").catch(() => {});
+      throw new Stopped();
+    }
+    if (hold?.state === "paused") {
+      // The engine not hearing it is the engine still writing, so say so.
+      if (workId && !(await tell("/pause").catch(() => null))?.ok) {
+        hold.set("going");
+        throw new Error("It could not be paused. Restart the shorts engine, then try again.");
+      }
+      while (hold.state === "paused") await hold.changed();
+      if (hold.state === "stopped") continue;
+      if (workId) {
+        const res = await tell("/resume");
+        // Restarted while this was paused: it is asked for again.
+        if (res.status === 404) workId = "";
+        else if (!res.ok) throw new Error(`The engine answered ${res.status}.`);
+      }
+      until = Date.now() + 20 * 60_000;
+    }
+    if (!workId) {
+      workId = (await post<{ workId: string }>(path, body)).workId;
+      until = Date.now() + 20 * 60_000;
+    }
+    await Promise.race([new Promise((r) => setTimeout(r, 1500)), ...(hold ? [hold.changed()] : [])]);
+    if (hold && hold.state !== "going") continue;
     const res = await fetch(`${BASE}/api/work/${workId}`);
     if (res.status === 404) throw new Error("The engine forgot this request — try again.");
     const data = (await res.json()) as { status?: string; result?: T; error?: string };
@@ -193,8 +250,8 @@ async function waitFor<T>(path: string, body: unknown): Promise<T> {
   }
 }
 
-export const writeScript = (idea: string, seconds: number, tone: string, language: string) =>
-  waitFor<Script>("/api/script", { idea, seconds, tone, language });
+export const writeScript = (idea: string, seconds: number, tone: string, language: string, hold?: Hold) =>
+  waitFor<Script>("/api/script", { idea, seconds, tone, language }, hold);
 
 /**
  * The same script, said in another language.
@@ -202,8 +259,8 @@ export const writeScript = (idea: string, seconds: number, tone: string, languag
  * Called while the script is being written rather than during the render, so
  * every language can be read and fixed before any of them costs a picture.
  */
-export const sayAgain = (script: Script, from: string, to: string) =>
-  waitFor<Script>("/api/retell", { script, from, to });
+export const sayAgain = (script: Script, from: string, to: string, hold?: Hold) =>
+  waitFor<Script>("/api/retell", { script, from, to }, hold);
 
 /**
  * Start a render.
@@ -857,9 +914,9 @@ export async function suggestFormula(ask: {
   character?: string;
   appearance?: string;
   cast?: string;
-}): Promise<SuggestedFormula> {
+}, hold?: Hold): Promise<SuggestedFormula> {
   try {
-    return await waitFor<SuggestedFormula>("/api/formulas/suggest", ask);
+    return await waitFor<SuggestedFormula>("/api/formulas/suggest", ask, hold);
   } catch (e) {
     // An engine from before this says only that there is no such address.
     if (/404|not found/i.test((e as Error).message)) throw new Error("Restart the shorts engine to use AI here.");
@@ -902,6 +959,8 @@ export interface CartoonItem {
    * world is gone; absent is one that has it, or an engine that cannot.
    */
   canWide?: boolean;
+  /** Whether its voice can be changed over the pictures it has. Absent from an engine that cannot. */
+  canRevoice?: boolean;
   /** What ties one film's languages together; the drawn one's own id. */
   set?: string;
   /**
@@ -934,7 +993,8 @@ export interface CartoonScript {
   seconds: number;
 }
 
-export const cartoonUrl = (file: string) => `${BASE}/cartoons/${file}`;
+/** `made` is when, so a film whose voice was changed is not played from the browser's memory. */
+export const cartoonUrl = (file: string, made?: number) => `${BASE}/cartoons/${file}${made ? `?v=${made}` : ""}`;
 
 /**
  * How much of the five-hour allowance is gone, as last seen.
@@ -1055,6 +1115,28 @@ export async function findIdeas(
   }
 }
 
+/** Ideas for a short, by its length and tone. The video is sent the same way as for a cartoon. */
+export async function findShortIdeas(ask: {
+  wanted: string;
+  moods: string[];
+  video?: string;
+  not: string[];
+  seconds: number;
+  tone: string;
+  language: string;
+}): Promise<FoundIdeas> {
+  try {
+    return await waitFor<FoundIdeas>("/api/shorts/ideas", ask);
+  } catch (e) {
+    if (/404|not found/i.test((e as Error).message)) throw new Error(NO_IDEAS);
+    throw e;
+  }
+}
+
+/** The ideas that are shorts now. None from an engine too old to say. */
+export const getShortIdeasMade = (): Promise<string[]> =>
+  fetch(`${BASE}/api/shorts/made`).then(async (r) => (r.ok ? ((await r.json()) as { ideas: string[] }).ideas : []));
+
 export const writeCartoonScript = (body: {
   style?: FilmStyle;
   idea: string;
@@ -1072,7 +1154,7 @@ export const writeCartoonScript = (body: {
   appearance?: string;
   /** One particular drawing from the list of them, by id. */
   cast?: string;
-}) => waitFor<CartoonScript>("/api/cartoon/script", body);
+}, hold?: Hold) => waitFor<CartoonScript>("/api/cartoon/script", body, hold);
 
 /** One frame of the main character, drawn with the film's own kit. */
 export interface CharacterPreview {
@@ -1434,6 +1516,29 @@ export const resumeCartoon = (id: string) =>
 /** Draw a finished one again in 16:9. Its script, voice and sound are kept, and no tokens are spent. */
 export const makeCartoonWide = (id: string) =>
   post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/wide`, {});
+
+/** Who speaks in a finished film now. `people` are the ones besides the narrator. */
+export interface CartoonVoices {
+  versions: { id: string; language?: string; voice: string }[];
+  people: { key: string; name: string; voice: string }[];
+}
+export const cartoonVoices = async (id: string): Promise<CartoonVoices> => {
+  const res = await fetch(`${BASE}/api/cartoon/${encodeURIComponent(id)}/voice`);
+  const got = (await res.json().catch(() => ({}))) as CartoonVoices & { error?: string };
+  if (!res.ok) throw new Error(got.error || `The engine answered ${res.status}.`);
+  return got;
+};
+
+export interface Revoice {
+  voice: { key: string };
+  /** By person. */
+  voices: Record<string, string>;
+  /** The languages to change, by id. */
+  versions: string[];
+}
+/** Speak a finished one again with another voice. Nothing is drawn or written, and no tokens are spent. */
+export const revoiceCartoon = (id: string, ask: Revoice) =>
+  post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/voice`, ask);
 
 /** Throw an unfinished one away, frames and all. */
 export async function discardCartoon(id: string): Promise<void> {

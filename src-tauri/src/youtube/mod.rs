@@ -29,7 +29,7 @@ use store::AccountView;
 /// What the Publish panel needs to draw itself in one call.
 #[derive(Serialize)]
 pub struct Desk {
-    /// False when this build has no Google client id, so the panel can explain
+    /// False when there is no Google client id, so the panel can explain
     /// itself instead of offering a Connect button that cannot work.
     pub configured: bool,
     pub accounts: Vec<AccountView>,
@@ -89,13 +89,13 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|err| format!("Could not find where to keep the account: {err}"))
 }
 
-/// The video formats this app is willing to hand to YouTube.
+/// The video formats this app is willing to upload.
 ///
 /// The path arrives from the webview, which got it from the shorts engine. It
 /// is checked rather than trusted: whatever else a wrong or tampered path
 /// might name, it cannot make the app upload something that is not a video
 /// file that exists.
-fn checked_video(path: &str) -> Result<PathBuf, String> {
+pub fn checked_video(path: &str) -> Result<PathBuf, String> {
     let file = PathBuf::from(path);
     let extension = file
         .extension()
@@ -103,7 +103,7 @@ fn checked_video(path: &str) -> Result<PathBuf, String> {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     if !matches!(extension.as_str(), "mp4" | "mov" | "webm" | "mkv" | "m4v") {
-        return Err("Only a finished video can be uploaded to YouTube.".into());
+        return Err("Only a finished video can be uploaded.".into());
     }
     if !file.is_file() {
         return Err("That video is no longer on disk — render it again.".into());

@@ -12,7 +12,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { nameFor, usualVoice } from "./castVoices.ts";
 import { CastFull } from "./CastFull";
 import { Dropdown, type Option } from "./Dropdown";
-import type { OwnFormula, Sound, SuggestedFormula } from "./shortsApi";
+import { useWriting, WritingButtons } from "./PauseWriting";
+import { Stopped, type Hold, type OwnFormula, type Sound, type SuggestedFormula } from "./shortsApi";
 import { shrink } from "./shrink.ts";
 import { stepsOf, storyOf } from "./storyText.ts";
 import { newStep, StorySteps } from "./StorySteps";
@@ -96,7 +97,7 @@ export interface FormulaDialogProps {
   options: Option[];
   search: (text: string) => Promise<Option[]>;
   /** Has AI write one. */
-  onSuggest: (idea: string, moods: string[], pictures: string[], lead?: { name: string; look: string }) => Promise<SuggestedFormula>;
+  onSuggest: (idea: string, moods: string[], pictures: string[], lead?: { name: string; look: string }, hold?: Hold) => Promise<SuggestedFormula>;
   onSave: (written: Written) => Promise<void>;
   onDelete: () => Promise<void>;
   onClose: () => void;
@@ -127,6 +128,10 @@ export function FormulaDialog({
   /** The AI's box, which is out of the way once it has been used. */
   const [asking, setAsking] = useState(!was);
   const [writing, setWriting] = useState(false);
+  const pen = useWriting();
+  // Closed on it: nobody is left to read what it writes.
+  const { cancel } = pen;
+  useEffect(() => cancel, [cancel]);
   /** The main character somebody typed, whom the AI keeps. One it made up is made up again. */
   const [typedLead, setTypedLead] = useState(false);
   /** How it was before the AI wrote over it. */
@@ -248,7 +253,7 @@ export function FormulaDialog({
     setSure("");
     try {
       const name = now.mainName.trim();
-      const got = await onSuggest(idea.trim(), moods, seen, typedLead && name ? { name, look: now.mainLook.trim() } : undefined);
+      const got = await onSuggest(idea.trim(), moods, seen, typedLead && name ? { name, look: now.mainLook.trim() } : undefined, pen.start());
       const rows: Row[] = [];
       const sounds: Record<string, Sound> = {};
       // A new voice that is not saved is about to go.
@@ -277,7 +282,7 @@ export function FormulaDialog({
       setLacks(false);
       body.current?.scrollTo({ top: 0 });
     } catch (e) {
-      setError((e as Error).message);
+      if (!(e instanceof Stopped)) setError((e as Error).message);
     } finally {
       setWriting(false);
     }
@@ -498,15 +503,20 @@ export function FormulaDialog({
                   </div>
                   <div className="own-ai-go">
                     <span role="status">
-                      {writing
+                      {writing && pen.paused
+                        ? "Paused. Resume carries on writing."
+                        : writing
                         ? `${seen.length ? "Looking at the picture and writing" : "Writing"} the story, the people and their voices. This can take a minute.`
                         : seen.length
                           ? `The person in the ${seen.length > 1 ? "first picture" : "picture"} becomes the main character.`
                           : "Your main character is made from your idea too. Then change what you like."}
                     </span>
-                    <button type="button" className="btn primary" disabled={locked || (!idea.trim() && !seen.length)} onClick={suggest}>
-                      {writing ? "Writing…" : "Write it for me"}
-                    </button>
+                    {writing && <WritingButtons writing={pen} />}
+                    {!(writing && pen.paused) && (
+                      <button type="button" className="btn primary" disabled={locked || (!idea.trim() && !seen.length)} onClick={suggest}>
+                        {writing ? "Writing…" : "Write it for me"}
+                      </button>
+                    )}
                   </div>
                 </section>
               ) : (

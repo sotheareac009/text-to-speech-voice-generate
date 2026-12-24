@@ -39,6 +39,8 @@ import {
   deleteShort,
   filePath,
   estimateSeconds,
+  findShortIdeas,
+  type Idea,
   getShorts,
   getShortsPage,
   getShortsConfig,
@@ -64,9 +66,14 @@ import {
   type Script,
   type ShortsConfig,
   type ShortVideo,
+  Stopped,
+  type Hold,
 } from "./shortsApi";
 import { StepLog } from "./StepLog";
+import { IdeaFinder, type Use } from "./IdeaFinder";
+import { useMadeIdeas } from "./useMadeIdeas.ts";
 import { begin, follow, type Work } from "./jobs.ts";
+import { useWriting, WritingButtons } from "./PauseWriting";
 import { PauseButton, Unfinished, useUnfinished } from "./Unfinished";
 
 const LENGTHS = [30, 45, 60, 90, 120, 180, 240, 300];
@@ -201,6 +208,10 @@ export default function Shorts() {
   const [error, setError] = useState("");
 
   const [idea, setIdea] = useState("");
+  /** The idea the script on the page was written from, which the box may not say any more. */
+  const [writtenFrom, setWrittenFrom] = useState("");
+  const madeIdeas = useMadeIdeas();
+  const ideaBox = useRef<HTMLTextAreaElement>(null);
   const [seconds, setSeconds] = useKept("seconds", 45);
   const [tone, setTone] = useKept("tone", TONES[0]);
   /*
@@ -243,6 +254,10 @@ export default function Shorts() {
   const [writing, setWriting] = useState(false);
   /** Which language is being said again right now, while writing. */
   const [saying, setSaying] = useState("");
+  const pen = useWriting();
+  /** Languages added to a script already there, which are written apart from it. */
+  const addPen = useWriting();
+  const adding = useRef<{ hold: Hold; going: number } | null>(null);
 
   /*
    * The voice, the read, the master, the pace and the speed are the app's,
@@ -489,17 +504,23 @@ export default function Shorts() {
     if (!source || one === spokenIn) return;
     void (async () => {
       setSaying(one);
+      const mine = (adding.current ??= { hold: addPen.start(), going: 0 });
+      mine.going++;
       try {
-        const said = await sayAgain(source, spokenIn, one);
+        const said = await sayAgain(source, spokenIn, one, mine.hold);
         setByLang((was) => ({ ...was, [one]: said }));
       } catch (e) {
+        if (e instanceof Stopped) return;
         setError(
           `The ${one} version could not be written: ` +
             `${e instanceof Error ? e.message : String(e)}. ` +
             `The render will try it again on its own.`,
         );
       } finally {
-        setSaying("");
+        if (!--mine.going) {
+          adding.current = null;
+          setSaying("");
+        }
       }
     })();
   }
@@ -660,20 +681,24 @@ export default function Shorts() {
    * four languages that is four separate waits, and watching them come in
    * is the difference between slow and broken.
    */
-  async function onWrite() {
+  async function onWrite(from = idea) {
+    if (!from.trim()) return;
     setError("");
     setWriting(true);
     setSaying("");
     const work = begin("shorts", "The script", true);
+    const hold = pen.start(work);
     try {
-      const first = await writeScript(idea, seconds, tone, writeIn);
+      const first = await writeScript(from, seconds, tone, writeIn, hold);
       startFresh(first, writeIn);
+      setWrittenFrom(from.trim());
       for (const also of wanted.filter((one) => one !== writeIn)) {
         setSaying(also);
         try {
-          const said = await sayAgain(first, writeIn, also);
+          const said = await sayAgain(first, writeIn, also, hold);
           setByLang((was) => ({ ...was, [also]: said }));
         } catch (e) {
+          if (e instanceof Stopped) throw e;
           // One language failing is its own: the ones already written stay,
           // and the render falls back to saying this one itself.
           setError(
@@ -685,6 +710,7 @@ export default function Shorts() {
       }
       work.done(first.title);
     } catch (e) {
+      if (e instanceof Stopped) return work.drop();
       setError(e instanceof Error ? e.message : String(e));
       work.failed(e instanceof Error ? e.message : String(e));
     } finally {
@@ -839,6 +865,7 @@ export default function Shorts() {
     setMade([...sisters].sort((a, b) => a.id.localeCompare(b.id)));
     setLangSteps([]);
     setError("");
+    setWrittenFrom(item.request?.idea ?? "");
     // What this one's words are in, so rendering it again in another
     // language retells from the right source. Older videos recorded no
     // language; then the controls are all there is to go on.
@@ -915,9 +942,11 @@ export default function Shorts() {
     setLangSteps([]);
     setRunLangs(wanted);
     setRendering(true);
+    if (writtenFrom) madeIdeas.sent([writtenFrom]);
     try {
       const { jobId } = await startRender({
         script,
+        idea: writtenFrom || undefined,
         // What the script on the page is written in, and every language a
         // video is wanted in. They are separate questions: a Khmer script
         // can be asked for in English alone. See languages.ts.
@@ -961,6 +990,14 @@ export default function Shorts() {
     }
   }
 
+  /** One from AI into the box, and on to its script when that was asked for. */
+  function takeIdea([one]: Idea[], how: Use) {
+    if (!one) return;
+    setIdea(one.idea);
+    if (how === "put") requestAnimationFrame(() => ideaBox.current?.focus());
+    else void onWrite(one.idea);
+  }
+
   /** What on the page would be lost to carrying this one on. */
   const replaces = (run: UnfinishedRun) =>
     script && script.title !== run.title ? "the script on the page" : "";
@@ -986,6 +1023,7 @@ export default function Shorts() {
       const scripts: Record<string, Script> = { [first]: request.script };
       for (const one of request.scripts ?? []) scripts[one.language] = one.script;
       Object.assign(scripts, item.scripts);
+      setWrittenFrom(request.idea ?? "");
       setScriptLang(first);
       setByLang(scripts);
       setShowing(all[0]);
@@ -1064,6 +1102,7 @@ export default function Shorts() {
       setRendering(false);
       source.close();
       refreshLibrary();
+      madeIdeas.refresh();
     });
     source.addEventListener("error", (e) => {
       const raw = (e as MessageEvent).data;
@@ -1425,9 +1464,20 @@ export default function Shorts() {
           ) : undefined
         }
       >
+        <IdeaFinder
+          page="shorts" pickOne several={false} room={1}
+          formula={`${lengthLabel(seconds)}, ${tone.toLowerCase()}`}
+          isMade={madeIdeas.isMade} one="short" many="shorts" written={!!script}
+          disabled={writing || rendering || drawing || !config?.claude.ok}
+          onFind={(ask) =>
+            findShortIdeas({ ...ask, not: [...madeIdeas.had(), ...ask.not, ...(idea.trim() ? [idea.trim()] : [])], seconds, tone, language: writeIn })
+          }
+          onUse={takeIdea}
+        />
         <label className="field" style={{ marginTop: 0 }}>
           <span>Video idea</span>
           <textarea
+            ref={ideaBox}
             className="script"
             style={{ minHeight: 70 }}
             value={idea}
@@ -1462,9 +1512,11 @@ export default function Shorts() {
           <button
             className="btn primary"
             disabled={writing || !idea.trim()}
-            onClick={onWrite}
+            onClick={() => void onWrite()}
           >
-            {saying
+            {(writing ? pen : addPen).paused
+              ? "Paused"
+              : saying
               ? `Saying it in ${saying}…`
               : writing
                 ? "Writing…"
@@ -1476,6 +1528,11 @@ export default function Shorts() {
                     ? `Write ${wanted.length} scripts`
                     : "Write script"}
           </button>
+          {(writing || saying) && (
+            <WritingButtons writing={writing ? pen : addPen}>
+              {written.length ? "The scripts already written are kept." : ""}
+            </WritingButtons>
+          )}
         </div>
 
         {/*
@@ -1577,7 +1634,7 @@ export default function Shorts() {
                 {saying && (
                   <span className="lang-tab waiting">
                     {saying}
-                    <i>writing…</i>
+                    <i>{(writing ? pen : addPen).paused ? "paused" : "writing…"}</i>
                   </span>
                 )}
               </div>
@@ -1954,11 +2011,6 @@ export default function Shorts() {
         * noise on a page that is already long.
         */}
       {made.length > 0 && <Publish videos={made} />}
-      {/*
-        * And the two that have no API worth having, in their own panel
-        * because they work in a visibly different way — a browser window you
-        * watch — and one button that did both would be a lie about that.
-        */}
       {made.length > 0 && <Social videos={made} />}
 
       {library.length > 0 && (

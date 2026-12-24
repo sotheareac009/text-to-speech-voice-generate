@@ -35,6 +35,7 @@ import { LANGUAGES, offered } from "./languages.ts";
 import { Block } from "./Block";
 import { CastList } from "./CastList";
 import { FormulaDialog, type Written } from "./FormulaDialog";
+import { useWriting, WritingButtons } from "./PauseWriting";
 import { IdeaFinder, type IdeasWanted, type Use } from "./IdeaFinder";
 import { noteChange, plainIdea, withMade, type Changed } from "./madeIdeas.ts";
 import { EditIcon } from "./CastFull";
@@ -48,6 +49,7 @@ import { Publish } from "./Publish";
 import { SaveFolder } from "./SaveFolder";
 import { Sheet } from "./Sheet";
 import { VoiceRow, useVoiceChoices, useVoiceSettings } from "./VoiceDialog";
+import { Social } from "./Social";
 import { cartoonForYoutube, sameList } from "./youtube";
 import {
   cartoonPath,
@@ -80,6 +82,9 @@ import {
   startCartoonBatch,
   previewCharacter,
   makeCartoonWide,
+  revoiceCartoon,
+  type Revoice,
+  Stopped,
   writeCartoonScript,
   type CartoonItem,
   type CastEntry,
@@ -90,6 +95,7 @@ import {
   type UnfinishedCartoon,
 } from "./shortsApi";
 import { Dropdown } from "./Dropdown";
+import { RevoiceDialog } from "./RevoiceDialog";
 import { StepLog } from "./StepLog";
 import { begin, follow } from "./jobs.ts";
 import { inWords, keptIn, KindContext, lengthSaid, OVERSHOOT, TOON, useKind, type FilmKind } from "./filmKind.ts";
@@ -422,6 +428,8 @@ function untilWhen(ms: number, from: number): string {
 const WIDEN =
   "The same film, drawn again wide. The script, voice, music and sounds stay as they are, and it uses no Claude tokens.";
 
+const REVOICE = "Only the voice is made again. The pictures stay, and it uses no Claude tokens.";
+
 /** What a version's tab says: its language, and its shape when there are two. */
 function nameOf(one: CartoonItem, all: CartoonItem[]): string {
   const shapes = new Set(all.map((other) => other.shape ?? "tall"));
@@ -568,6 +576,7 @@ function Films() {
   }, [style]);
 
   const [writing, setWriting] = useState(false);
+  const pen = useWriting((ms) => setBegan((was) => was + ms));
   const [running, setRunning] = useState(false);
   const [job, setJob] = useState("");
   const [lines, setLines] = useState<string[]>([]);
@@ -651,10 +660,10 @@ function Films() {
 
   // A clock, so a job that takes forty minutes visibly takes forty minutes.
   useEffect(() => {
-    if (!running && !writing) return;
+    if (!running && (!writing || pen.paused)) return;
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
-  }, [running, writing]);
+  }, [running, writing, pen.paused]);
   const spent = Math.max(0, Math.round((now - began) / 1000));
   const clock = `${Math.floor(spent / 60)}:${String(spent % 60).padStart(2, "0")}`;
 
@@ -725,6 +734,8 @@ function Films() {
     setLangs(on ? langs.filter((other) => other !== one) : [...langs, one]);
   }
 
+  /** The finished one whose voice is being changed, while the dialog is open. */
+  const [revoicing, setRevoicing] = useState<CartoonItem | null>(null);
   /** A finished cartoon and its other languages, and the one being played. */
   const versions = made ? [made, ...(made.also ?? [])] : [];
   const playing = versions.find((one) => one.id === shown) ?? made;
@@ -1208,6 +1219,7 @@ function Films() {
     setBegan(Date.now());
     setNow(Date.now());
     const work = begin(kind.page, "The script", true);
+    const hold = pen.start(work);
     try {
       const told = await latest();
       const got = await writeCartoonScript({
@@ -1219,7 +1231,7 @@ function Films() {
         character: pageLead || undefined,
         appearance: appearance.trim() || undefined,
         cast: cast || undefined,
-      });
+      }, hold);
       setTitle(got.title);
       setScript(got.script);
       setScriptTold(told.key);
@@ -1227,6 +1239,7 @@ function Films() {
       setScriptLead(pageCalled);
       work.done(got.title);
     } catch (e) {
+      if (e instanceof Stopped) return work.drop();
       setError((e as Error).message);
       work.failed((e as Error).message);
     } finally {
@@ -1252,6 +1265,7 @@ function Films() {
     setWriteOf(rows.length);
     const next = [...list];
     const work = begin(kind.page, rows.length > 1 ? "The list of scripts" : "The script", true);
+    const hold = pen.start(work);
     try {
       const told = await latest();
       for (const [nth, { draft, at }] of rows.entries()) {
@@ -1265,13 +1279,14 @@ function Films() {
           character: pageLead || undefined,
           appearance: appearance.trim() || undefined,
           cast: cast || undefined,
-        });
+        }, hold);
         next[at] = { ...next[at], title: got.title, script: got.script, formula: told.key, own: told.own, lead: pageCalled };
         setDrafts([...next]);
       }
       setTab(rows[0].at);
       work.done(`${rows.length} written.`);
     } catch (e) {
+      if (e instanceof Stopped) return work.drop();
       work.failed((e as Error).message);
       // Whatever was written before this one is kept: they are separate
       // films, and losing nine scripts to the tenth would be absurd.
@@ -1290,7 +1305,7 @@ function Films() {
    * unfinished list, so the way back appears under the error rather than
    * after the next reload.
    */
-  function watch(jobId: string, again = false) {
+  function watch(jobId: string, again?: "wide" | "voice") {
     setJob(jobId);
     const source = follow(jobId, kind.page, `Your ${kind.one}`);
     source.addEventListener("log", (e) => {
@@ -1315,7 +1330,7 @@ function Films() {
       const item = list ? list[0] : (data as CartoonItem);
       if (item) setMade(item);
       // What was asked for is the new one, so that is the one to show.
-      if (again) setShown(item?.also?.find((one) => one.shape === "wide")?.id ?? "");
+      if (again === "wide") setShown(item?.also?.find((one) => one.shape === "wide")?.id ?? "");
       setWholeList((list?.length ?? 0) > 1);
       // Not for a list: these are the form's own boxes, and a list has no
       // script step to fill them from.
@@ -1403,7 +1418,27 @@ function Films() {
     setBegan(Date.now());
     setNow(Date.now());
     makeCartoonWide(item.id)
-      .then(({ jobId }) => watch(jobId, true))
+      .then(({ jobId }) => watch(jobId, "wide"))
+      .catch((e: Error) => {
+        setError(e.message);
+        setRunning(false);
+      });
+  }
+
+  /** Speak a finished film again. The form is left as it is. */
+  function speakAgain(item: CartoonItem, ask: Revoice) {
+    setRevoicing(null);
+    setError("");
+    setRestingNote("");
+    setLines([]);
+    setProgress(0);
+    setMade(null);
+    setShown("");
+    setRunning(true);
+    setBegan(Date.now());
+    setNow(Date.now());
+    revoiceCartoon(item.id, ask)
+      .then(({ jobId }) => watch(jobId, "voice"))
       .catch((e: Error) => {
         setError(e.message);
         setRunning(false);
@@ -2231,8 +2266,8 @@ function Films() {
             narrator={voiceName(voice)}
             options={voiceOptions}
             search={findVoices}
-            onSuggest={(from, moods, seen, lead) =>
-              suggestFormula({ idea: from, moods, pictures: seen.length ? seen : undefined, character: lead?.name, appearance: lead?.look || undefined })
+            onSuggest={(from, moods, seen, lead, hold) =>
+              suggestFormula({ idea: from, moods, pictures: seen.length ? seen : undefined, character: lead?.name, appearance: lead?.look || undefined }, hold)
             }
             onSave={keepFormula}
             onDelete={() => dropFormula()}
@@ -2303,7 +2338,7 @@ function Films() {
                 disabled={writing || running || !ideaList.length}
               >
                 {writing
-                  ? `Writing ${writeAt} of ${writeOf}… ${clock}`
+                  ? `${pen.paused ? "Paused at" : "Writing"} ${writeAt} of ${writeOf}${pen.paused ? "," : "…"} ${clock}`
                   : written
                     ? "Write them all again"
                     : `Write ${ideaList.length || ""} script${ideaList.length === 1 ? "" : "s"}`.replace(
@@ -2311,6 +2346,11 @@ function Films() {
                         " ",
                       )}
               </button>
+              {writing && (
+                <WritingButtons writing={pen}>
+                  {writeAt > 1 ? `The ${writeAt - 1 > 1 ? `${writeAt - 1} scripts` : "script"} already written ${writeAt > 2 ? "are" : "is"} kept.` : ""}
+                </WritingButtons>
+              )}
               {written > 0 && !writing && (
                 <span className="hint muted" style={{ margin: 0 }}>
                   {written} of {ideaList.length} written — read them, change what you like, then make them
@@ -2397,8 +2437,9 @@ function Films() {
           <>
         <div className="sample-row" ref={scriptStep}>
           <button className={script ? "btn ghost" : "btn primary"} onClick={() => write()} disabled={writing || running || !idea.trim()}>
-            {writing ? `Writing… ${clock}` : script ? "Write it again" : "Write the script"}
+            {writing ? `${pen.paused ? "Paused," : "Writing…"} ${clock}` : script ? "Write it again" : "Write the script"}
           </button>
+          {writing && <WritingButtons writing={pen} />}
           {script.trim() && (
             <span className="hint muted" style={{ margin: 0 }}>
               {sizeOf(script, seconds)}
@@ -2619,7 +2660,7 @@ function Films() {
               </div>
             )}
             <div className={playing.shape === "wide" ? "short-result wide" : "short-result"}>
-              <video key={playing.id} src={cartoonUrl(playing.file)} controls playsInline />
+              <video key={`${playing.id}-${playing.created}`} src={cartoonUrl(playing.file, playing.created)} controls playsInline />
               <div className="short-side">
                 <strong>{playing.title}</strong>
                 <span className="hint muted" style={{ margin: 0 }}>
@@ -2661,6 +2702,11 @@ function Films() {
                     {isTauri() ? "Show the voiceover" : "Open the voiceover"}
                   </button>
                 )}
+                {made?.canRevoice && (
+                  <button className="btn ghost tiny" onClick={() => setRevoicing(made)} title={REVOICE}>
+                    Change the voice
+                  </button>
+                )}
                 {made?.canWide && (
                   <button className="btn ghost tiny" onClick={() => widen(made)} title={WIDEN}>
                     Make it in 16:9
@@ -2690,6 +2736,7 @@ function Films() {
         </div>
       )}
       <Publish videos={running ? [] : toPublish} />
+      <Social videos={running ? [] : toPublish} />
 
       {items.length > 0 && (
         <Block title={kind.Many} note="Everything made here, newest first.">
@@ -2734,6 +2781,11 @@ function Films() {
                   open={costOpen === item.id}
                   onToggle={() => setCostOpen(costOpen === item.id ? "" : item.id)}
                 />
+                {item.canRevoice && (
+                  <button className="btn ghost tiny" disabled={running} onClick={() => setRevoicing(item)} title={REVOICE}>
+                    Change voice
+                  </button>
+                )}
                 {item.canWide && (
                   <button className="btn ghost tiny" disabled={running} onClick={() => widen(item)} title={WIDEN}>
                     Make 16:9
@@ -2759,6 +2811,12 @@ function Films() {
           </div>
           <Pager {...filmPage.turn} of={kind.many} />
         </Block>
+      )}
+      {revoicing && (
+        <RevoiceDialog
+          film={revoicing} options={voiceOptions} search={findVoices} nameOf={voiceName}
+          onStart={(ask) => speakAgain(revoicing, ask)} onClose={() => setRevoicing(null)}
+        />
       )}
     </>
   );

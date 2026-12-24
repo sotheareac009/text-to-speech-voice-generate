@@ -52,6 +52,8 @@ export interface Work {
   done: (body?: string) => void;
   failed: (why: string) => void;
   paused: (why: string) => void;
+  /** Not counted as going while it is paused on its own page. */
+  rest: (on: boolean) => void;
   /** Over, with nothing to say about it. */
   drop: () => void;
 }
@@ -64,12 +66,13 @@ export interface Work {
  */
 export function begin(page: string, name: string, small = false): Work {
   let open = true;
+  let resting = false;
   const step = (by: number) => set({ running: { ...now.running, [page]: Math.max(0, (now.running[page] ?? 0) + by) } });
   step(1);
   const end = (kind?: Toast["kind"], title = "", body = "") => {
     if (!open) return;
     open = false;
-    step(-1);
+    if (!resting) step(-1);
     if (!kind || (showing === page && (small || kind === "paused"))) return;
     set({ toasts: [...now.toasts, { id: ++count, page, kind, title, body }].slice(-4) });
   };
@@ -77,6 +80,11 @@ export function begin(page: string, name: string, small = false): Work {
     done: (body) => end("done", `${name} is ready`, body),
     failed: (why) => (BY_HAND.test(why) ? end() : end("failed", `${name} did not finish`, why)),
     paused: (why) => end("paused", `${name} is paused`, why),
+    rest: (on) => {
+      if (!open || on === resting) return;
+      resting = on;
+      step(on ? -1 : 1);
+    },
     drop: () => end(),
   };
 }

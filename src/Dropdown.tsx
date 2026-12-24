@@ -9,6 +9,7 @@
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { CastFull, FullIcon } from "./CastFull";
+import { Face } from "./Face";
 import { HearNote, HearVoice } from "./HearVoice";
 
 export interface Option {
@@ -18,6 +19,8 @@ export interface Option {
   note?: string;
   /** What it looks like, for one that is easier seen than said. */
   picture?: string;
+  /** A small round picture, for one with a face. The first letter stands in for `null`. */
+  face?: string | null;
   /** The voice it is, for one that can be listened to first. */
   hear?: string;
 }
@@ -27,6 +30,7 @@ export function Dropdown({
   options,
   value,
   many,
+  empty,
   disabled,
   search,
   onPick,
@@ -36,6 +40,8 @@ export function Dropdown({
   /** The chosen keys: one of them, or more with `many`. */
   value: string[];
   many?: boolean;
+  /** What it says while nothing is chosen. */
+  empty?: string;
   disabled?: boolean;
   /** Asks the engine for the ones with these words. */
   search?: (text: string) => Promise<Option[]>;
@@ -196,7 +202,12 @@ export function Dropdown({
         aria-activedescendant={shown ? `${id}-${at}` : undefined}
         onClick={() => (shown ? setOpen(false) : show())}
       >
-        <span>{value.map((key) => options.find((one) => one.key === key)?.label ?? key).join(", ")}</span>
+        {value.some((key) => options.find((one) => one.key === key)?.face !== undefined) && (
+          <span className="dd-faces">
+            {options.filter((one) => value.includes(one.key)).slice(0, 4).map((one) => <Face key={one.key} src={one.face} name={one.label} />)}
+          </span>
+        )}
+        <span>{value.map((key) => options.find((one) => one.key === key)?.label ?? key).join(", ") || empty}</span>
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="M4 6.2l4 4 4-4" />
         </svg>
@@ -246,6 +257,7 @@ export function Dropdown({
                 onClick={() => pick(one.key)}
               >
                 {one.picture && <img src={one.picture} alt="" />}
+                {one.face !== undefined && <Face src={one.face} name={one.label} />}
                 <span className="pick-row-main">
                   <strong>{one.label}</strong>
                   <HearNote voice={one.hear}>{one.note}</HearNote>

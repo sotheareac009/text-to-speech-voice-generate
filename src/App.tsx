@@ -1,4 +1,6 @@
 import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AppKeys } from "./AppKeys";
+import { FacebookPages } from "./FacebookPages";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Pager } from "./Pager";
@@ -1729,6 +1731,10 @@ function App() {
                   <p className="hint muted mono">Model: {health.model}</p>
                 )}
               </Block>
+
+              <AppKeys />
+
+              <FacebookPages />
 
               {engine && (
                 <Block

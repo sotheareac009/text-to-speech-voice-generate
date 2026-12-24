@@ -42,8 +42,14 @@ interface Kept {
 const NOTHING: Kept = { unfolded: false, wanted: "", moods: [], ideas: [], from: "", entry: "" };
 
 interface IdeaFinderProps {
-  /** What the chosen formula is called. */
+  /** What the chosen formula is called. For a short, which has none, its length and tone. */
   formula: string;
+  /** Whose settings these are, when it is not one of the cartoon pages. Shorts follow no formula. */
+  page?: string;
+  /** The page makes one at a time, so choosing another takes the place of the first. */
+  pickOne?: boolean;
+  /** The page shows no scripts: straight from an idea to a video. */
+  noScripts?: boolean;
   /** A list is being filled, so one chosen idea goes on it too. */
   several: boolean;
   /** How many more films a list has room for. */
@@ -64,9 +70,10 @@ interface IdeaFinderProps {
 /** Only put on the page, or on to the script, or all the way to a film. */
 export type Use = "put" | "write" | "make";
 
-export function IdeaFinder({ formula, several, room, isMade, one: single, many: plural, written, disabled, onFind, onUse }: IdeaFinderProps) {
+export function IdeaFinder({ formula, page: other, pickOne, noScripts, several, room, isMade, one: single, many: plural, written, disabled, onFind, onUse }: IdeaFinderProps) {
   const kind = useKind();
-  const slot = `${kind.page}.ideaFinder`;
+  const page = other ?? kind.page;
+  const slot = `${page}.ideaFinder`;
   const [kept, setKept] = useState<Kept>(() => {
     try {
       return { ...NOTHING, ...(JSON.parse(localStorage.getItem(slot) ?? "{}") as Partial<Kept>) };
@@ -86,7 +93,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
     });
   const { unfolded: open, wanted, moods, ideas, from, entry } = kept;
 
-  const historySlot = `${kind.page}.ideaHistory`;
+  const historySlot = `${page}.ideaHistory`;
   const [history, setHistory] = useState(() => readHistory(historySlot));
   const [looking, setLooking] = useState(false);
   const closeHistory = useCallback(() => setLooking(false), []);
@@ -106,7 +113,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
   const chooser = useRef<HTMLInputElement>(null);
   const words = useRef<HTMLTextAreaElement>(null);
   // One alone never needs room on a list.
-  const most = several ? room : Math.max(1, room);
+  const most = pickOne ? 1 : several ? room : Math.max(1, room);
   const picked = chosen.slice(0, most);
   const madeCount = ideas.filter((one) => isMade(one.idea)).length;
   const locked = disabled || !!finding || !!sending;
@@ -142,7 +149,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
       ideas: more ? ideas : [],
     };
     if (!before) changeHistory((old) => noted(old, asking));
-    const work = begin(kind.page, "Ideas", true);
+    const work = begin(page, "Ideas", true);
     try {
       const got = await onFind({
         wanted: wanted.trim(),
@@ -166,7 +173,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
 
   const pick = (at: number) => {
     const on = picked.includes(at);
-    setChosen(on ? picked.filter((one) => one !== at) : [...picked, at]);
+    setChosen(on ? picked.filter((one) => one !== at) : pickOne ? [at] : [...picked, at]);
   };
 
   function use(how: Use) {
@@ -270,7 +277,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
                 ? video
                   ? "Watching the video and thinking. This can take a minute or two."
                   : "Thinking. This can take a minute."
-                : `The ideas follow your story formula, ${formula}.`}
+                : other ? `The ideas suit your video: ${formula}.` : `The ideas follow your story formula, ${formula}.`}
             </span>
             {(ideas.length > 0 || !!wanted || moods.length > 0 || !!video) && (
               <button
@@ -292,7 +299,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
 
           {ideas.length > 0 && (
             <>
-              <div className="idea-cards" role="group" aria-label="Ideas: choose one or more">
+              <div className="idea-cards" role="group" aria-label={pickOne ? "Ideas: choose one" : "Ideas: choose one or more"}>
                 {ideas.map((one, at) => {
                   const on = picked.includes(at);
                   const made = isMade(one.idea);
@@ -300,7 +307,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
                     <button
                       key={`${at}-${one.title}`} type="button" aria-pressed={on}
                       className={["idea-card", on && "on", made && "made"].filter(Boolean).join(" ")}
-                      disabled={disabled || (!on && picked.length >= most)} onClick={() => pick(at)}
+                      disabled={disabled || (!on && !pickOne && picked.length >= most)} onClick={() => pick(at)}
                     >
                       {made && <em className="idea-made">✓ Already made</em>}
                       <b>{one.title}</b>
@@ -309,7 +316,13 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
                   );
                 })}
               </div>
-              {from !== formula && <p className="hint muted">These were found for the formula {from}. Press Generate new for ideas that follow {formula}.</p>}
+              {from !== formula && (
+                <p className="hint muted">
+                  {other
+                    ? `These were found for ${from}. Press Generate new for ideas that suit ${formula}.`
+                    : `These were found for the formula ${from}. Press Generate new for ideas that follow ${formula}.`}
+                </p>
+              )}
               <div className="own-ai-go idea-foot">
                 <button type="button" className="btn ghost" disabled={locked} onClick={() => find(true)}>
                   {finding === "more" ? "Thinking…" : "More ideas"}
@@ -318,7 +331,7 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
                   {!most
                     ? "Your list is full."
                     : !picked.length
-                      ? `Choose one or more.${madeCount ? ` ${madeCount} of ${ideas.length} already made.` : ""}`
+                      ? `${pickOne ? "Choose one. To make several, use the Batch page." : "Choose one or more."}${madeCount ? ` ${madeCount} of ${ideas.length} already made.` : ""}`
                       : picked.some((at) => isMade(ideas[at].idea))
                         ? "You chose one that is already made. It will be made again."
                         : picked.length >= most && most > 1
@@ -332,9 +345,11 @@ export function IdeaFinder({ formula, several, room, isMade, one: single, many: 
                     <button type="button" className="btn ghost" disabled={disabled || !picked.length} onClick={() => use("put")}>
                       {picked.length ? `Add ${picked.length} to the list` : "Add to the list"}
                     </button>
-                    <button type="button" className="btn ghost" disabled={disabled || !picked.length} onClick={() => use("write")}>
-                      {picked.length > 1 ? `Write ${picked.length} scripts` : "Write the script"}
-                    </button>
+                    {!noScripts && (
+                      <button type="button" className="btn ghost" disabled={disabled || !picked.length} onClick={() => use("write")}>
+                        {picked.length > 1 ? `Write ${picked.length} scripts` : "Write the script"}
+                      </button>
+                    )}
                     <button type="button" className="btn primary" disabled={disabled || !picked.length} onClick={() => use("make")}>
                       {picked.length > 1 ? `Make ${picked.length} ${plural}` : `Make the ${single}`}
                     </button>

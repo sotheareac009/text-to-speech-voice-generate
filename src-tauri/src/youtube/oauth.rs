@@ -111,53 +111,27 @@ pub struct Profile {
 
 /* ── the OAuth client this app is registered as ──────────────────────────── */
 
-/// The client id and secret issued to this app by Google.
-///
-/// These are *application* configuration, not anyone's credential. They are
-/// read from a real environment variable first, then from whatever `build.rs`
-/// baked in from `.env` at compile time — a packaged app has no `.env` beside
-/// it to read, so the baked-in value is what makes it work after shipping.
+/// The client id and secret issued to this app by Google. See `keys.rs` for
+/// where they come from.
 ///
 /// Google issues a "client secret" even for a Desktop client, and RFC 8252
 /// §8.5 along with Google's own documentation acknowledge that it is **not**
 /// confidential in an installed app. PKCE is what actually secures this flow;
 /// the secret is sent only because Google's token endpoint still expects it.
-fn setting(key: &str) -> Option<String> {
-    if let Ok(value) = std::env::var(key) {
-        let value = value.trim().to_string();
-        if !value.is_empty() {
-            return Some(value);
-        }
-    }
-    // `option_env!` needs a literal, so the keys are spelled out.
-    match key {
-        "GOOGLE_CLIENT_ID" => option_env!("GOOGLE_CLIENT_ID"),
-        "GOOGLE_CLIENT_SECRET" => option_env!("GOOGLE_CLIENT_SECRET"),
-        _ => None,
-    }
-    .map(str::trim)
-    .filter(|value| !value.is_empty())
-    .map(str::to_string)
+fn client() -> Option<crate::keys::Client> {
+    crate::keys::client("google")
 }
 
-pub fn client_id() -> Option<String> {
-    setting("GOOGLE_CLIENT_ID")
-}
-
-fn client_secret() -> Option<String> {
-    setting("GOOGLE_CLIENT_SECRET")
-}
-
-/// True when this build knows which Google app it is. False means the feature
+/// True when this app knows which Google app it is. False means the feature
 /// cannot be used at all, and the interface says so rather than offering a
 /// button that fails.
 pub fn configured() -> bool {
-    client_id().is_some()
+    client().is_some()
 }
 
 /* ── PKCE and state ──────────────────────────────────────────────────────── */
 
-fn random_urlsafe(bytes: usize) -> String {
+pub fn random_urlsafe(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     rand::thread_rng().fill_bytes(&mut buf);
     URL_SAFE_NO_PAD.encode(buf)
@@ -194,12 +168,12 @@ fn state_matches(expected: &str, returned: Option<&str>) -> bool {
 
 /* ── the redirect the browser comes back to ──────────────────────────────── */
 
-/// What Google put on the end of the redirect.
+/// What the service put on the end of the redirect.
 #[derive(Default)]
-struct Callback {
-    code: Option<String>,
+pub struct Callback {
+    pub code: Option<String>,
     state: Option<String>,
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 impl Callback {
@@ -303,8 +277,13 @@ p{{margin:0;color:#8f97ab;font-size:.9375rem}}
     )
 }
 
-/// Bind loopback, open Google's consent page, and wait for the redirect.
-async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Result<Callback, String> {
+/// Wait on loopback for the browser to come back from `service`.
+pub async fn wait_for_callback(
+    listener: TcpListener,
+    expected_state: &str,
+    at: &str,
+    service: &str,
+) -> Result<Callback, String> {
     let deadline = tokio::time::Instant::now() + FLOW_TIMEOUT;
     loop {
         let accepted = tokio::time::timeout_at(deadline, listener.accept()).await;
@@ -327,7 +306,7 @@ async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Resul
 
         // A favicon probe or a port scan must not cancel a sign-in that is
         // still going on in the browser.
-        if path != "/callback" {
+        if path != at {
             respond(&mut stream, 404, &page(false, "Not found", "You can close this tab.")).await;
             continue;
         }
@@ -342,14 +321,14 @@ async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Resul
         } else if data.error.is_some() {
             page(
                 false,
-                "Google refused the request",
+                &format!("{service} refused the request"),
                 "Close this tab — Throughline will say what happened.",
             )
         } else if data.code.is_some() && state_matches(expected_state, data.state.as_deref()) {
             page(
                 true,
-                "Connected",
-                "Your YouTube account is connected. You can close this tab and go back to Throughline.",
+                "Signed in",
+                "You can close this tab. Go back to Throughline.",
             )
         } else {
             respond(&mut stream, 400, &page(false, "Missing parameters", "You can close this tab.")).await;
@@ -496,10 +475,9 @@ async fn reachable() -> Result<(), String> {
 /// Returns a fresh credential and who it belongs to, and persists nothing —
 /// the caller decides where it goes.
 pub async fn connect(app: &AppHandle) -> Result<(Credential, Profile), String> {
-    let client_id = client_id().ok_or_else(|| {
-        "This build has no Google client id, so it cannot sign in to YouTube. See \
-         .env.example in the project for how to set one."
-            .to_string()
+    // Held to the end: keys changed in Settings meanwhile are for the next one.
+    let crate::keys::Client { id: client_id, secret, .. } = client().ok_or_else(|| {
+        "There is no Google client ID yet. Add it in Settings, under Publishing keys.".to_string()
     })?;
 
     // Bind before building the URL: the redirect has to carry the port. Port 0
@@ -537,7 +515,7 @@ pub async fn connect(app: &AppHandle) -> Result<(Credential, Profile), String> {
         .open_url(url.as_str(), None::<&str>)
         .map_err(|_| "Could not open the browser to sign in to Google.".to_string())?;
 
-    let callback = wait_for_callback(listener, &state).await?;
+    let callback = wait_for_callback(listener, &state, "/callback", "Google").await?;
 
     if callback.error.as_deref() == Some("access_denied") {
         return Err("Sign-in was cancelled, so nothing was connected.".into());
@@ -554,7 +532,6 @@ pub async fn connect(app: &AppHandle) -> Result<(Credential, Profile), String> {
         .code
         .ok_or_else(|| "Google did not send an authorization code.".to_string())?;
 
-    let secret = client_secret();
     let mut form: Vec<(&str, &str)> = vec![
         ("client_id", &client_id),
         ("code", &code),
@@ -584,11 +561,10 @@ pub async fn refresh(credential: &Credential) -> Result<Credential, String> {
         "This account has to be connected again — Google did not leave a way to renew it."
             .to_string()
     })?;
-    let client_id = client_id().ok_or_else(|| {
-        "This build has no Google client id, so it cannot renew the sign-in.".to_string()
+    let crate::keys::Client { id: client_id, secret, .. } = client().ok_or_else(|| {
+        "There is no Google client ID, so the sign-in cannot be renewed. Add it in Settings.".to_string()
     })?;
 
-    let secret = client_secret();
     let mut form: Vec<(&str, &str)> = vec![
         ("client_id", &client_id),
         ("refresh_token", refresh_token),
@@ -624,7 +600,7 @@ pub async fn revoke(credential: &Credential) {
 
 /// An OAuth error code is a short ASCII identifier. Anything else is dropped
 /// rather than passed through into a message shown to someone.
-fn tidy(raw: &str) -> String {
+pub fn tidy(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')

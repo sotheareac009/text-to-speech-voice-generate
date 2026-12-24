@@ -24,9 +24,9 @@ export interface YoutubeAccount {
 
 export interface YoutubeDesk {
   /**
-   * False when this build has no Google client id compiled in, which means
-   * signing in is impossible rather than merely not done yet. The panel says
-   * so instead of showing a button that cannot work. See .env.example.
+   * False when there is no Google client id, typed in Settings or built in,
+   * which means signing in is impossible rather than merely not done yet. The
+   * panel says so instead of showing a button that cannot work.
    */
   configured: boolean;
   accounts: YoutubeAccount[];

@@ -25,6 +25,8 @@ use tauri_plugin_dialog::DialogExt;
 // Publishing a finished short to the person's own YouTube channel. Self
 // contained on purpose: the OAuth credential never leaves that module, and
 // nothing in here knows a token exists.
+mod facebook;
+mod keys;
 mod youtube;
 
 const HOST: &str = "127.0.0.1";
@@ -1393,9 +1395,21 @@ pub fn run() {
             youtube::youtube_desk,
             youtube::youtube_connect,
             youtube::youtube_forget,
-            youtube::youtube_upload
+            youtube::youtube_upload,
+            keys::app_keys,
+            keys::save_app_keys,
+            keys::forget_app_keys,
+            facebook::facebook_desk,
+            facebook::facebook_connect,
+            facebook::facebook_cancel,
+            facebook::facebook_pages,
+            facebook::facebook_forget,
+            facebook::facebook_publish
         ])
         .setup(|app| {
+            if let Ok(data) = app.path().app_data_dir() {
+                keys::init(data);
+            }
             // Terminal equivalents of the setup screen's buttons, running
             // exactly the same code. For pre-seeding a machine, and for seeing
             // the failure when an install fails inside the app.
