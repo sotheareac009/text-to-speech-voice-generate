@@ -57,3 +57,17 @@ export const HIGHLIGHTS = [
   { hex: "#FF4FD8", label: "Pink" },
   { hex: "#FFFFFF", label: "White" },
 ];
+
+/**
+ * Roughly how long this Mac needs, in minutes.
+ *
+ * Shown before the render rather than discovered during it: a picture is
+ * about forty seconds on this machine — measured, not assumed — so a long
+ * video is mostly spent drawing, and that is worth knowing before pressing
+ * the button rather than twenty minutes in.
+ */
+export function renderMinutes(scenes: number, seconds: number, khmer: boolean): number {
+  const drawing = (scenes * 40) / 60;
+  const speaking = seconds / (khmer ? 60 : 75);
+  return Math.round((drawing + speaking + 0.4 + seconds / 180) * 10) / 10;
+}

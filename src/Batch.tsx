@@ -7,11 +7,10 @@
  * That is right for a video you care about and wrong for ten of them: filling
  * a week's posting schedule should not mean thirty approvals.
  *
- * So this is a tab of its own rather than a mode of that one. Nothing here
- * shows you a script or a scene: the ideas go in, and finished videos come
- * out, as many as there were ideas. Same engine, same quality — the only
- * thing given up is the chance to redraw a frame, which is the whole reason
- * to do it this way.
+ * So this is a tab of its own rather than a mode of that one: the ideas go
+ * in, and finished videos come out, as many as there were ideas. Their
+ * scripts can be written and gone through first, a tab each (BatchScripts),
+ * or left to be written on the way.
  *
  * Its settings are its own. The option lists are shared, in renderLook.ts,
  * so the two tabs cannot offer different transitions; what each is set to is
@@ -19,7 +18,7 @@
  * whole app — see voiceSettings.ts.
  */
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -30,8 +29,13 @@ import { PAGE_TILES, usePaged } from "./usePaged";
 import { Publish } from "./Publish";
 import { Social } from "./Social";
 import { Block } from "./Block";
+import { ShortsEngineOff } from "./ShortsEngine";
+import { BatchScripts, useDrafts } from "./BatchScripts";
+import { BatchHistory } from "./BatchHistory";
+import { madeBatch, newDraft, prepared, withShot, type Drafts } from "./drafts.ts";
 import { Sheet } from "./Sheet";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
+import * as voiceStore from "./voiceSettings.ts";
 import {
   CAPTION_STYLES,
   HIGHLIGHTS,
@@ -55,6 +59,8 @@ import {
   videoUrl,
   type BatchResult,
   type BatchStep,
+  type LanguageStep,
+  type SceneShot,
   type UnfinishedRun,
   type ShortsConfig,
   type ShortVideo,
@@ -299,8 +305,16 @@ export default function Batch() {
   /** How many rows, from the top, the engine was given. The ones under them wait for another time. */
   const [given, setGiven] = useState(0);
   const madeIdeas = useMadeIdeas();
+  /** The scripts, by idea. */
+  const store = useDrafts();
+  const [busy, setBusy] = useState(false);
+  /** The idea being made now: what the engine says of pictures and languages is about it. */
+  const [making, setMaking] = useState("");
   const [videos, setVideos] = useState<ShortVideo[]>([]);
   const videoPage = usePaged(videos, PAGE_TILES);
+  /** The batch from the history that is on the page, and how many videos were made since the page opened. */
+  const [opened, setOpened] = useState<{ id: string; ideas: string[]; drafts: Drafts } | null>(null);
+  const [madeCount, setMadeCount] = useState(0);
   /** Whose token detail is open; one at a time. */
   const [costOpen, setCostOpen] = useState("");
   const [failed, setFailed] = useState<BatchResult["failed"]>([]);
@@ -337,7 +351,7 @@ export default function Batch() {
    */
   const each = effortMinutes(seconds, khmer) * (1 + (wanted.length - 1) * 0.25);
 
-  useEffect(() => {
+  const look = useCallback(() => {
     getShortsConfig()
       .then((got) => {
         setConfig(got);
@@ -347,6 +361,7 @@ export default function Batch() {
         setOffline(e instanceof Error ? e.message : "The shorts engine is not answering."),
       );
   }, []);
+  useEffect(look, [look]);
 
   // A log that follows itself. Its stream is left open when the page is left:
   // the page is only hidden, and is still listening when it is come back to.
@@ -414,14 +429,26 @@ export default function Batch() {
   }
 
   async function onStart(making = ready, later: string[] = []) {
-    if (!making.length || running) return;
+    if (!making.length || running || busy) return;
     setError("");
+    const drafts = making.map((idea) => prepared(store.now()[idea]));
+    if (drafts.some(Boolean)) {
+      try {
+        if (!(await getShortsConfig()).batchScripts)
+          throw new Error("The shorts engine is an older version, and would write these scripts again. Restart it, then make the videos.");
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+        return;
+      }
+    }
+    store.keepOnly([...making, ...later]);
     setLines([]);
     setProgress(0);
     // The empty rows go now, so what is on the page is the queue: row three
     // is the engine's third video, whatever was typed and deleted above it.
     setIdeas([...making, ...later]);
     setGiven(making.length);
+    setOpened(null);
     madeIdeas.sent(making);
     setRows([]);
     setVideos([]);
@@ -430,6 +457,8 @@ export default function Batch() {
     try {
       const { jobId: id } = await startBatch({
         ideas: making,
+        // The scripts and pictures gone through on the page, used as they are.
+        prepared: drafts,
         seconds,
         tone,
         language,
@@ -460,6 +489,50 @@ export default function Batch() {
     }
   }
 
+  /** A batch from the history, back on the page as it was made, with the settings it was made with. */
+  function onOpenBatch(id: string, all: ShortVideo[]) {
+    const { ideas: asked, languages, drafts } = madeBatch(all);
+    setError("");
+    setOpened({ id, ideas: asked, drafts });
+    setIdeas(asked);
+    if (languages.length) setLangs(languages);
+    store.replace(drafts);
+    setGiven(asked.length);
+    setRows([]);
+    setFailed([]);
+    setLines([]);
+    setProgress(0);
+    setVideos(all);
+    const was = all[0]?.request;
+    if (was?.voice) {
+      // The app's one voice, as opening a short does: lines already spoken are only used again in the same voice.
+      voiceStore.set({
+        voice: was.voice.key,
+        read: was.voice.style ?? voiceStore.DEFAULTS.read,
+        energy: was.voice.energy ?? voiceStore.DEFAULTS.energy,
+        master: was.voice.mastering ?? voiceStore.DEFAULTS.master,
+        pace: was.voice.pace ?? voiceStore.DEFAULTS.pace,
+        speed: was.voice.speed ?? voiceStore.DEFAULTS.speed,
+      });
+    }
+    if (was?.visuals?.style !== undefined) setImageStyle(was.visuals.style);
+    if (was?.transition) {
+      setTransition(was.transition.name);
+      if (was.transition.seconds) setTransSeconds(was.transition.seconds);
+    }
+    if (was?.captions) {
+      setCapOn(was.captions.on);
+      setCapStyle(was.captions.style as "pop" | "minimal" | "boxed");
+      setCapPosition(was.captions.position as CaptionPlace);
+      setCapUpper(was.captions.uppercase);
+    }
+    if (was?.music) {
+      setMusicOn(was.music.on);
+      setMusicVolume(was.music.volume);
+    }
+    window.setTimeout(() => document.querySelector(".batch-scripts")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  }
+
   /** Carry on with a list that was put down. Its ideas become the queue again. */
   async function onResume(waiting: UnfinishedRun) {
     setError("");
@@ -475,6 +548,19 @@ export default function Batch() {
       setRows([]);
       setFailed([]);
       setVideos(run.items.flatMap((item) => Object.values(item.made)));
+      // What it had written and drawn, back under its idea.
+      for (const [n, item] of run.items.entries()) {
+        const spokenIn = item.spokenIn ?? run.request.language ?? language;
+        const first = item.scripts[spokenIn] ?? item.script;
+        if (!first) continue;
+        store.change(item.idea ?? asked[n], (was) => ({
+          ...(was ?? newDraft(spokenIn, first)),
+          spokenIn,
+          byLang: { ...item.scripts, [spokenIn]: first },
+          shots: item.shots.flatMap((name, index) => (name ? [{ index, name, prompt: first.scenes[index]?.imagePrompt ?? "", seed: 0 }] : [])),
+          voices: item.projects,
+        }));
+      }
       listen(id);
       // It is going on now, so it is no longer waiting.
       void unfinished.refresh();
@@ -487,6 +573,7 @@ export default function Batch() {
 
   function listen(id: string) {
     setJobId(id);
+    let on = "";
     const source = follow(id, "batch", "Your batch");
     // The engine replays a job's whole log to anything that connects, so
     // every connection — including a reconnection — starts the log again
@@ -502,10 +589,31 @@ export default function Batch() {
     source.addEventListener("step", (e) => {
       const data = JSON.parse((e as MessageEvent).data) as {
         batch?: BatchStep;
+        language?: LanguageStep;
         video?: ShortVideo;
-      };
+        project?: string;
+      } & Partial<SceneShot>;
+      const { video } = data;
+      if (on && data.language?.script) {
+        const { name, script } = data.language;
+        store.change(on, (was) => was && { ...was, byLang: { ...was.byLang, [name]: script } });
+      }
+      if (on && typeof data.index === "number" && data.name && data.source !== "gradient")
+        store.change(on, (was) => was && withShot(was, data as SceneShot));
+      if (on && data.project) store.change(on, (was) => was && { ...was, project: was.project ?? data.project });
+      // Its spoken lines, so that one can be heard and said again.
+      if (on && video?.language && video.project) {
+        const { language: name, project, takes } = video;
+        store.change(on, (was) => was && { ...was, voices: { ...was.voices, [name]: project }, takes: { ...was.takes, [name]: takes ?? [] } });
+      }
       if (!data.batch) return;
       const step = data.batch;
+      on = step.idea;
+      setMaking(step.state === "done" || step.state === "failed" ? "" : on);
+      if (step.script) {
+        const { language: name, script } = step.script;
+        store.change(on, (was) => was ?? newDraft(name, script));
+      }
       setRows((prev) => {
         const next = [...prev];
         next[step.index] = step;
@@ -514,6 +622,7 @@ export default function Batch() {
       if (data.video) {
         const made = data.video;
         setVideos((prev) => (prev.some((v) => v.file === made.file) ? prev : [...prev, made]));
+        setMadeCount((n) => n + 1);
         madeIdeas.refresh();
       }
     });
@@ -563,13 +672,7 @@ export default function Batch() {
   return (
     <>
       {offline && (
-        <Block title="The shorts engine is not running">
-          <p className="hint">
-            This tab needs the same engine the Shorts tab uses. Start it with{" "}
-            <code>npm run dev</code> in <code>shorts-studio</code>, then come back.
-          </p>
-          <p className="hint muted">{offline}</p>
-        </Block>
+        <ShortsEngineOff onAgain={look} />
       )}
 
       {error && (
@@ -631,7 +734,7 @@ export default function Batch() {
                     }}
                     type="text"
                     value={idea}
-                    disabled={running}
+                    disabled={running || busy}
                     placeholder={i === 0 ? "Three things tourists get wrong about Khmer coffee" : "Another idea…"}
                     onChange={(e) => editIdea(i, e.target.value)}
                     onPaste={(e) => {
@@ -687,7 +790,7 @@ export default function Batch() {
                   className="idea-x"
                   title="Remove this idea"
                   aria-label="Remove this idea"
-                  disabled={running}
+                  disabled={running || busy}
                   onClick={() => removeIdea(i)}
                 >
                   ×
@@ -1053,6 +1156,20 @@ export default function Batch() {
         <SaveFolder value={saveTo} onChange={setSaveTo} disabled={running} />
       </Block>
 
+      <BatchScripts
+        ideas={ready}
+        store={store}
+        languages={wanted}
+        seconds={seconds}
+        tone={tone}
+        imageStyle={imageStyle}
+        voice={{ key: voice, style: read, energy, pace, mastering: master, speed }}
+        running={running}
+        making={running ? making : ""}
+        blocked={blocked || !!offline}
+        onBusy={setBusy}
+      />
+
       <Block
         fold
         title="Make them"
@@ -1062,11 +1179,11 @@ export default function Batch() {
           <button
             className="btn primary"
             onClick={() => void onStart()}
-            disabled={!ready.length || running || blocked || !!offline}
+            disabled={!ready.length || running || busy || blocked || !!offline}
           >
             {running
               ? "Making them…"
-              : `Write & render ${ready.length * wanted.length || ""} video${
+              : `${ready.every((idea) => store.drafts[idea]) ? "Make" : "Write & make"} ${ready.length * wanted.length || ""} video${
                   ready.length * wanted.length === 1 ? "" : "s"
                 }`}
           </button>
@@ -1177,6 +1294,18 @@ export default function Batch() {
         */}
       <Publish videos={videos} />
       <Social videos={videos} />
+
+      <BatchHistory
+        made={madeCount + (offline || !config ? 0 : 1)}
+        busy={running || busy}
+        open={opened?.id ?? ""}
+        replaces={
+          // One opened and left as it was is in the history still.
+          ready.length && !(opened && opened.ideas === ideas && opened.drafts === store.drafts) ? `the ${ready.length === 1 ? "idea" : `${ready.length} ideas`} on the page` : ""}
+        onOpen={onOpenBatch}
+        onShow={(file) => void save(file)}
+        onError={setError}
+      />
     </>
   );
 }

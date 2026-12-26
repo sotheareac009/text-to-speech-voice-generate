@@ -27,6 +27,7 @@ use tauri_plugin_dialog::DialogExt;
 // nothing in here knows a token exists.
 mod facebook;
 mod keys;
+mod shorts;
 mod youtube;
 
 const HOST: &str = "127.0.0.1";
@@ -1377,6 +1378,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine(Mutex::new(None)))
         .manage(Installing(Mutex::new(false)))
+        .manage(shorts::Shorts::default())
         .invoke_handler(tauri::generate_handler![
             engine_base_url,
             engine_state,
@@ -1404,7 +1406,11 @@ pub fn run() {
             facebook::facebook_cancel,
             facebook::facebook_pages,
             facebook::facebook_forget,
-            facebook::facebook_publish
+            facebook::facebook_publish,
+            shorts::shorts_engine_state,
+            shorts::shorts_engine_start,
+            shorts::shorts_engine_stop,
+            shorts::shorts_engine_folder
         ])
         .setup(|app| {
             if let Ok(data) = app.path().app_data_dir() {
@@ -1515,15 +1521,17 @@ pub fn run() {
                 if let Some(child) = spawn_engine(&handle) {
                     *handle.state::<Engine>().0.lock().unwrap() = Some(child);
                 }
+                shorts::auto_start(&handle);
             });
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Make sure the Python process doesn't outlive the app.
+            // Make sure neither engine outlives the app.
             if let RunEvent::Exit = event {
                 stop_engine(app.state::<Engine>());
+                shorts::stop(app);
             }
         });
 }

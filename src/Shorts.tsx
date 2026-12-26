@@ -6,10 +6,9 @@
  * scenes, and ffmpeg puts them together — all on this machine. This file is
  * only the interface to it.
  *
- * That engine is started separately (`npm run dev` in ../shorts-studio),
- * because it needs Node, the Claude CLI and an ffmpeg built with libass, none
- * of which Throughline installs. When it is not running this page says so and
- * says what to type, rather than showing dead controls.
+ * That engine is installed and started from Settings (see ShortsEngine.tsx),
+ * or by hand with `npm run dev` in ../shorts-studio. When it is not running
+ * this page says so, rather than showing dead controls.
  */
 
 import CoverPictures from "./CoverPictures";
@@ -21,6 +20,7 @@ import { CostDetail, CostGauge, CostToggle, SHORT_FREE } from "./Cost";
 import { Pager } from "./Pager";
 import { PAGE_ROWS, useEnginePages } from "./usePaged";
 import { Block } from "./Block";
+import { ShortsEngineOff } from "./ShortsEngine";
 import { Sheet } from "./Sheet";
 import {
   CAPTION_STYLES,
@@ -28,12 +28,14 @@ import {
   IMAGE_STYLES,
   TRANSITIONS,
   TRANSITION_SPEEDS,
+  renderMinutes,
 } from "./renderLook.ts";
 import { Publish } from "./Publish";
 import { Social } from "./Social";
 import { SaveFolder } from "./SaveFolder";
 import { keptPlace, type CaptionPlace } from "./captionPlace";
 import { Preview } from "./Preview";
+import { PostWords, ScriptScenes, Stop } from "./ScriptScenes";
 import { VoiceRow, useVoiceSettings } from "./VoiceDialog";
 import * as voiceStore from "./voiceSettings.ts";
 import {
@@ -59,7 +61,6 @@ import {
   type LanguageSet,
   type LanguageStep,
   type SceneTake,
-  sceneUrl,
   type SceneShot,
   videoUrl,
   writeScript,
@@ -95,20 +96,6 @@ function plannedScenes(seconds: number): number {
   return Math.max(14, Math.min(44, Math.round(seconds / 7)));
 }
 
-/**
- * Roughly how long this Mac needs, in minutes.
- *
- * Shown before the render rather than discovered during it: a picture is
- * about forty seconds on this machine — measured, not assumed — so a long
- * video is mostly spent drawing, and that is worth knowing before pressing
- * the button rather than twenty minutes in.
- */
-function renderMinutes(scenes: number, seconds: number, khmer: boolean): number {
-  const drawing = (scenes * 40) / 60;
-  const speaking = seconds / (khmer ? 60 : 75);
-  return Math.round((drawing + speaking + 0.4 + seconds / 180) * 10) / 10;
-}
-
 function effortMinutes(seconds: number, khmer: boolean): number {
   const drawing = (plannedScenes(seconds) * 40) / 60;
   const speaking = seconds / (khmer ? 60 : 75);
@@ -121,7 +108,6 @@ const TONES = [
   "Dramatic and cinematic",
   "Funny and light",
 ];
-const MOODS = ["upbeat", "calm", "dramatic", "mysterious", "inspiring"] as const;
 
 /**
  * A setting that survives the app closing.
@@ -190,17 +176,6 @@ function madeWith(video: ShortVideo): string {
   if (r.captions) bits.push(r.captions.on ? `${r.captions.style} captions` : "no captions");
   if (r.music) bits.push(r.music.on ? `music ${Math.round(r.music.volume * 100)}%` : "no music");
   return bits.join(" · ");
-}
-
-/** The stop button: an icon, next to whatever is running. */
-function Stop({ onClick, what }: { onClick: () => void; what: string }) {
-  return (
-    <button className="stop" onClick={onClick} title={`Stop ${what}`} aria-label={`Stop ${what}`}>
-      <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" />
-      </svg>
-    </button>
-  );
 }
 
 export default function Shorts() {
@@ -412,25 +387,7 @@ export default function Shorts() {
 
   // ── The engine is not there ────────────────────────────────────────────
   if (offline) {
-    return (
-      <Block
-        title="The shorts engine isn't running"
-        note="Shorts are made by a second engine that lives beside this app. It needs Node, the Claude Code CLI and an ffmpeg with libass, so Throughline does not install or start it — you do, once, in a terminal."
-      >
-        <pre className="setup-log" style={{ marginTop: 0 }}>
-          cd ~/Desktop/Reach/shorts-studio{"\n"}npm run dev
-        </pre>
-        <p className="hint muted">
-          Leave that terminal open while you work. This page finds it by itself once it is up —
-          it listens on port 8787.
-        </p>
-        <div className="setup-row">
-          <button className="btn primary" onClick={check}>
-            Look again
-          </button>
-        </div>
-      </Block>
-    );
+    return <ShortsEngineOff onAgain={check} />;
   }
 
   const blocked = !!config && (!config.ffmpeg.ok || !config.voice.ok || !config.claude.ok);
@@ -1641,148 +1598,31 @@ export default function Shorts() {
               </div>
             )}
 
-            <label className="field">
-              <span>Title</span>
-              <input
-                type="text"
-                value={script.title}
-                onChange={(e) => setScript({ ...script, title: e.target.value })}
-              />
-            </label>
-
-            <div className="scenes">
-              {script.scenes.map((scene, i) => (
-                <div className="scene" key={i}>
-                  {/*
-                    * The picture for this scene, beside the words it was
-                    * drawn from. Apart, in a grid of their own, you could see
-                    * that a picture was wrong but not which line it belonged
-                    * to — which is the thing you need in order to fix it.
-                    */}
-                  <div className="scene-shot">
-                    {shotFor.has(i) ? (
-                      <>
-                        <button
-                          className="scene-shot-open"
-                          title="Click to see it full size"
-                          onClick={() =>
-                            setPreview({
-                              src: sceneUrl(shotFor.get(i)!.name),
-                              caption: `Scene ${i + 1} — ${scene.imagePrompt}`,
-                            })
-                          }
-                        >
-                          <img
-                            src={sceneUrl(shotFor.get(i)!.name)}
-                            alt={scene.imagePrompt}
-                            loading="lazy"
-                          />
-                        </button>
-                        <button
-                          className="btn ghost tiny"
-                          disabled={redrawing !== null || drawing || rendering}
-                          onClick={() => onRedraw(i)}
-                        >
-                          {redrawing === i ? "Drawing…" : "Redraw"}
-                        </button>
-                      </>
-                    ) : (
-                      <div className="scene-shot-empty">
-                        {drawing ? "drawing…" : "no picture yet"}
-                      </div>
-                    )}
-                  </div>
-                  <div className="scene-words">
-                  <div className="scene-head">
-                    <strong>Scene {i + 1}</strong>
-                    <div className="scene-tools">
-                      <button onClick={() => moveScene(i, -1)} disabled={i === 0} title="Move up">
-                        ↑
-                      </button>
-                      <button
-                        onClick={() => moveScene(i, 1)}
-                        disabled={i === script.scenes.length - 1}
-                        title="Move down"
-                      >
-                        ↓
-                      </button>
-                      <button
-                        onClick={() => dropScene(i)}
-                        disabled={script.scenes.length <= 1}
-                        title="Delete scene"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  </div>
-                  <textarea
-                    className="script"
-                    style={{ minHeight: 58 }}
-                    value={scene.text}
-                    // The chunks belonged to the old wording, so they are
-                    // dropped; the renderer re-cuts the line by itself.
-                    onChange={(e) => patchScene(i, { text: e.target.value, chunks: [] })}
-                  />
-                  <input
-                    type="text"
-                    className="prompt"
-                    value={scene.imagePrompt}
-                    onChange={(e) => patchScene(i, { imagePrompt: e.target.value })}
-                  />
-                  {/*
-                    * Hearing one line costs about ten seconds; hearing it for
-                    * the first time in a finished video costs the render. A
-                    * scene with no take here is simply spoken during the
-                    * render, exactly as before.
-                    */}
-                  <div className="scene-voice">
-                    <button
-                      className="btn ghost tiny"
-                      disabled={speaking !== null || drawing || rendering || !scene.text.trim()}
-                      onClick={() => onSpeak(i)}
-                    >
-                      {speaking === i
-                        ? "Speaking…"
-                        : takeFor.has(i)
-                          ? "Speak again"
-                          : "Generate voice"}
-                    </button>
-                    {speaking === i && voiceJob && (
-                      <Stop
-                        what="speaking"
-                        onClick={async () => {
-                          await cancelJob(voiceJob);
-                          setSpeaking(null);
-                        }}
-                      />
-                    )}
-                    {takeFor.has(i) && (
-                      <>
-                        <audio controls preload="none" src={sceneUrl(takeFor.get(i)!.name)} />
-                        <span className="hint muted" style={{ margin: 0 }}>
-                          {takeFor.get(i)!.seconds.toFixed(1)}s
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="setup-row">
-              <button
-                className="btn ghost tiny"
-                onClick={() =>
-                  setScript({
-                    ...script,
-                    scenes: [...script.scenes, { text: "", imagePrompt: "", chunks: [] }],
-                  })
-                }
-              >
-                Add scene
-              </button>
-            </div>
+            <ScriptScenes
+              script={script}
+              shots={shotFor}
+              takes={takeFor}
+              busy={drawing || rendering}
+              drawing={drawing}
+              redrawing={redrawing}
+              speaking={speaking}
+              onTitle={(title) => setScript({ ...script, title })}
+              onPatch={patchScene}
+              onMove={moveScene}
+              onDrop={dropScene}
+              onAdd={() => setScript({ ...script, scenes: [...script.scenes, { text: "", imagePrompt: "", chunks: [] }] })}
+              onRedraw={(i) => void onRedraw(i)}
+              onSpeak={(i) => void onSpeak(i)}
+              onStopSpeaking={
+                voiceJob
+                  ? async () => {
+                      await cancelJob(voiceJob);
+                      setSpeaking(null);
+                    }
+                  : undefined
+              }
+              onOpen={setPreview}
+            />
 
             {/*
               * The pictures are made from the scenes directly above, so the
@@ -1831,45 +1671,7 @@ export default function Shorts() {
               </pre>
             )}
 
-            <div className="shorts-row">
-              <label className="field grow" style={{ marginTop: 0 }}>
-                <span>Post caption</span>
-                <textarea
-                  className="script"
-                  style={{ minHeight: 58 }}
-                  value={script.caption}
-                  onChange={(e) => setScript({ ...script, caption: e.target.value })}
-                />
-              </label>
-              <label className="field" style={{ marginTop: 0 }}>
-                <span>Music mood</span>
-                <span className="select-wrap">
-                  <select
-                    value={script.musicMood}
-                    onChange={(e) =>
-                      setScript({ ...script, musicMood: e.target.value as Script["musicMood"] })
-                    }
-                  >
-                    {MOODS.map((m) => (
-                      <option key={m}>{m}</option>
-                    ))}
-                  </select>
-                </span>
-              </label>
-            </div>
-            <div className="setup-row">
-              <span className="hint muted" style={{ margin: 0, flex: "1 1 auto" }}>
-                {script.hashtags.join(" ")}
-              </span>
-              <button
-                className="btn ghost tiny"
-                onClick={() =>
-                  navigator.clipboard.writeText(`${script.caption}\n\n${script.hashtags.join(" ")}`)
-                }
-              >
-                Copy caption + tags
-              </button>
-            </div>
+            <PostWords script={script} onChange={setScript} />
           </>
         )}
       </Block>

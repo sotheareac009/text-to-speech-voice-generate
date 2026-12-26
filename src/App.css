@@ -3238,6 +3238,19 @@ i.tone-3 { background: color-mix(in srgb, #a855f7 22%, var(--surface)); }
 .lang-tab.waiting { cursor: default; color: var(--muted); }
 .lang-tab.waiting:hover { background: transparent; color: var(--muted); }
 
+/* A batch has a tab a video above the tab a language. Titles are long and
+   there may be twenty, so each is one line and what does not fit is cut. */
+.video-tabs .lang-tab { max-width: 260px; min-width: 0; }
+.video-tabs .lang-tab > b { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--muted); }
+.video-tabs .lang-tab.on > b { color: inherit; }
+.video-tabs .lang-tab > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.6; }
+.video-tabs .lang-tab > i { flex: none; }
+.sub-tabs { margin-top: 10px; }
+.sub-tabs .lang-tab { padding: 5px 11px; font-size: 0.78rem; }
+.batch-bad { color: var(--bad-ink); }
+.batch-scripts { scroll-margin-top: 180px; }
+.take-batch > .batch-videos { margin: 4px 0 2px; }
+
 /* ── A card you can fold away ────────────────────────────────────────────
  *
  * The Shorts and Batch pages are long: settings, script, pictures, render,
@@ -3714,6 +3727,7 @@ i.tone-3 { background: color-mix(in srgb, #a855f7 22%, var(--surface)); }
 .publish-which { justify-self: start; align-self: flex-start; width: fit-content; }
 
 /* Settings: the keys of the apps this publishes as. */
+.shorts-engine-why { margin-top: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .app-keys + .app-keys { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
 .app-keys-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .app-keys-head h3 { margin: 0; font-size: 0.9rem; font-weight: 600; }

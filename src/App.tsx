@@ -1,5 +1,6 @@
 import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AppKeys } from "./AppKeys";
+import { OPEN_SETTINGS, ShortsEngine } from "./ShortsEngine";
 import { FacebookPages } from "./FacebookPages";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -514,6 +515,11 @@ function App() {
     if (mainRef.current) scrolled.current[page] = mainRef.current.scrollTop;
     setPage(to);
   };
+  useEffect(() => {
+    const open = () => go("settings");
+    window.addEventListener(OPEN_SETTINGS, open);
+    return () => window.removeEventListener(OPEN_SETTINGS, open);
+  });
   useLayoutEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = scrolled.current[page] ?? 0;
   }, [page]);
@@ -1734,6 +1740,8 @@ function App() {
                   <p className="hint muted mono">Model: {health.model}</p>
                 )}
               </Block>
+
+              <ShortsEngine />
 
               <AppKeys />
 

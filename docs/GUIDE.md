@@ -133,9 +133,11 @@ npm run dev
 
 Wait for **Engine ready** in the app. Leave both windows open while you work.
 
+**Without the second window:** in Throughline, open **Settings**, **Video engine**, and press **Install**. If it asks, choose the `shorts-studio` folder. It gets the newest version, installs what is missing and starts the engine. After that, the engine starts and stops with the app. This has not been tested on Windows yet, and neither has making whole cartoons there.
+
 **While a video is being made:** don't close the second window, and don't save files in `shorts-studio/server/`. Either one stops the video.
 
-If you installed the app from a DMG, open Throughline from Applications instead of using window 1. You still need window 2.
+If you installed the app from a DMG, open Throughline from Applications instead of using window 1. You still need window 2, or the button in Settings.
 
 ## 4. Use each page
 
@@ -155,6 +157,10 @@ The button beside the theme button opens the voice settings. They are shared by 
 4. Render.
 
 **Batch** does the same for a list of ideas. If you choose two languages, you get two videos for each idea, each with its own script, voice and captions.
+
+To read the scripts first, press **Write scripts** on the Batch page. Each video gets its own tab, with a tab inside it for each language. There you can change the words, draw the pictures and hear the lines, as on Shorts. Then press **Make**. If you skip this, each script is written when its turn comes, and you can read it while the video is made.
+
+**History**, at the bottom of the Batch page, lists the batches you have made. Press **Open** to bring one back with its ideas, scripts, pictures, voices and videos.
 
 You can press **Pause** while either one is working. It finishes the line or script it is on, then stops. Press **Resume** at the top of the page to carry on later, even after a restart. The scripts, pictures, spoken lines and finished videos are kept.
 

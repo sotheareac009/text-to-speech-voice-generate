@@ -29,6 +29,8 @@ export interface ShortsConfig {
   claude: Capability;
   voice: Capability & { voices: ShortsVoice[] };
   images: Capability;
+  /** Absent from an engine that would write a batch's scripts again instead of using the ones on the page. */
+  batchScripts?: boolean;
 }
 
 export interface Scene {
@@ -322,6 +324,8 @@ export interface LanguageStep {
   name: string;
   state: "saying" | "rendering" | "done" | "failed";
   why?: string;
+  /** What is said in it, once that is known. */
+  script?: Script;
 }
 
 /** What a render of several languages finishes with. */
@@ -356,8 +360,7 @@ export function pickLanguages(asked: string[], spokenIn: string): string[] {
  * Where one idea of a batch has got to.
  *
  * Sent as the engine works through the list, so the page can show a row per
- * idea rather than only a log. The scripts themselves are deliberately not
- * sent: the whole point of a batch is not having to read them.
+ * idea rather than only a log, and the script it is being made from.
  */
 export interface BatchStep {
   index: number;
@@ -369,6 +372,7 @@ export interface BatchStep {
   why?: string;
   /** How many videos this idea made — more than one when several languages. */
   made?: number;
+  script?: { language: string; script: Script };
 }
 
 export interface BatchResult {
@@ -381,6 +385,29 @@ export const MOST_IDEAS = 20;
 
 export const startBatch = (request: unknown) =>
   post<{ jobId: string; ideas: number }>("/api/batch", request);
+
+/** A batch in the history: enough of it to list. */
+export interface MadeBatch {
+  id: string;
+  created: number;
+  videos: (Pick<ShortVideo, "id" | "file" | "title" | "language" | "seconds"> & { idea?: string })[];
+}
+
+/** Empty from an engine that has no history to give. */
+export async function getBatchesPage(page: number, size: number): Promise<Paged<MadeBatch>> {
+  const res = await fetch(`${BASE}/api/batches?page=${page}&size=${size}`);
+  if (res.status === 404) return { items: [], page: 0, pages: 1, total: 0 };
+  if (!res.ok) throw new Error(`The shorts engine answered ${res.status}.`);
+  return (await res.json()) as Paged<MadeBatch>;
+}
+
+/** One of them, with everything its videos were made of. */
+export async function getBatch(id: string): Promise<{ videos: ShortVideo[] }> {
+  const res = await fetch(`${BASE}/api/batches/${encodeURIComponent(id)}`);
+  const got = (await res.json().catch(() => ({}))) as { videos?: ShortVideo[]; error?: string };
+  if (!res.ok || !got.videos) throw new Error(got.error || `The shorts engine answered ${res.status}.`);
+  return { videos: got.videos };
+}
 
 /* ── Shorts and batches put down part way ──────────────────────────────── */
 
@@ -407,6 +434,10 @@ export interface ResumedRun {
     scripts?: { language: string; script: Script }[];
   };
   items: {
+    /** A batch's: the idea, its first script and what that is written in. */
+    idea?: string;
+    script?: Script;
+    spokenIn?: string;
     scripts: Record<string, Script>;
     projects: Record<string, string>;
     shots: (string | null)[];
@@ -654,9 +685,7 @@ export const uploadImage = uploadFile;
 function staleEngine(status: number): Error | null {
   return status === 404
     ? new Error(
-        "This engine was started before the explainer routes existed, so it does not have " +
-          "them. Stop it (Ctrl+C) and run `npm start` again — or `npm run dev`, which " +
-          "reloads itself.",
+        "The video engine is older than this app. Update it in Settings.",
       )
     : null;
 }
@@ -1064,8 +1093,7 @@ export const getCartoons = (page: number, size: number, open = "", style: FilmSt
   ).then(async (r) => {
     if (r.status === 404) {
       throw new Error(
-        "This engine was started before the cartoon routes existed, so it does not have them. " +
-          "Stop it (Ctrl+C) and run `npm start` again — or `npm run dev`, which reloads itself.",
+        "The video engine is older than this app. Update it in Settings.",
       );
     }
     const got = (await r.json()) as {

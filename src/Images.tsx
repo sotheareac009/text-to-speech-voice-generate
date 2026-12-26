@@ -17,6 +17,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Pager } from "./Pager";
 import { PAGE_TILES, useEnginePages } from "./usePaged";
 import { Block } from "./Block";
+import { ShortsEngineOff } from "./ShortsEngine";
 import { Preview } from "./Preview";
 import { follow } from "./jobs.ts";
 import {
@@ -135,21 +136,7 @@ export default function Images() {
   }, [load]);
 
   if (offline) {
-    return (
-      <Block
-        title="The shorts engine isn't running"
-        note="Pictures are drawn by the same engine as Shorts. Throughline does not start it — you do, once, in a terminal."
-      >
-        <pre className="setup-log" style={{ marginTop: 0 }}>
-          cd ~/Desktop/Reach/shorts-studio{"\n"}npm run dev
-        </pre>
-        <div className="setup-row">
-          <button className="btn primary" onClick={load}>
-            Look again
-          </button>
-        </div>
-      </Block>
-    );
+    return <ShortsEngineOff onAgain={load} />;
   }
 
   const sizes = desk?.sizes ?? [];
