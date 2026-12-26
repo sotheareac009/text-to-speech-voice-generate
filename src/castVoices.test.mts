@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { castPlayers, castVoices, leadOf, ownNarrator, partsOf, sharing, slotFor, voicesToSend, withoutNames } from "./castVoices.ts";
+import { castPlayers, castVoices, leadOf, ownNarrator, partsOf, pickedSlot, pickedVoices, sharing, slotFor, voicesToSend, withoutNames } from "./castVoices.ts";
 
 const voices = [
   { key: "female", label: "Lead female", group: "Female" },
@@ -54,3 +54,9 @@ assert.ok(hers.p1 === "mine" && hers.main === "male_elder", "one formula's voice
 assert.deepEqual(castPlayers({ "own-1:p3": "usual", chief: "a1" }, [{ id: "a1" }], mine), { p1: "", p3: "usual" });
 assert.equal(voicesToSend(hers, voices, { p3: "usual" }, mine).p3?.cast, "usual");
 console.log("  ok   somebody's own formula has its own people and voices");
+
+const some = { [pickedSlot("nephew")]: "mine", [pickedSlot("chief")]: "deleted", villager: "female", "narrator:character": "female" };
+assert.deepEqual(pickedVoices(some, voices), { nephew: "mine" }, "only what was picked in this formula, and is still there");
+assert.equal(castVoices(some, voices, "Mao").nephew, "male_young", "and the Test formula does not hear of it");
+assert.equal(ownNarrator(some, voices, "test"), "");
+console.log("  ok   voices picked for Main character stay in Main character");

@@ -31,3 +31,7 @@ const steps = sortLog(
 )[0].steps.map((one) => one.key);
 assert.deepEqual(steps, ["voice", "plan", "sound", "frames", "finish"]);
 console.log("ok filmKind");
+const { LESSON } = await import("./filmKind.ts");
+assert.equal(LESSON.style, "explain3d");
+assert.ok(LESSON.minutes(20) < TOON.minutes(20));
+assert.equal(keptIn(LESSON, "script"), null);

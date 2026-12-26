@@ -74,7 +74,7 @@ const SAID: [RegExp, LogStepKey][] = [
   [/^Drawing it at /, "frames"],
   [/^Making the music|^Re-making the music|^Made a .* bed|^Laid your music/, "sound"],
   [
-    /^Final render|^Thumbnail|^Encoding|^The encode |^The skill finished|^The film is |^Saved to|^Laying the voice|^Done\b/,
+    /^Final render|^Thumbnail|^Making the cover|^Covers: |^No cover |^Encoding|^The encode |^The skill finished|^The film is |^Saved to|^Laying the voice|^Done\b/,
     "finish",
   ],
 ];
@@ -100,6 +100,8 @@ interface Drawing {
 
 /** Which step one of Claude's commands belongs to. */
 function doing(name: string, what: string, at: Drawing, hint: LogStepKey | undefined): LogStepKey | undefined {
+  // Its own copy of the page, drawn when the film is finished.
+  if (/cover\.sh|\bcover\/(web|cover\.jpg)/.test(what)) return "finish";
   if (/^(Write|Edit|MultiEdit)$/.test(name)) {
     if (/PLAN\.md$/.test(what)) return "plan";
     if (/\/audio\//.test(what)) return "sound";

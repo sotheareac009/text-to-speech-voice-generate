@@ -125,12 +125,24 @@ export interface Draft {
  * A short brings the caption and hashtags its script writer saved with it; a
  * cartoon has neither, so it brings a draft of its own.
  */
-export type Publishable = Pick<ShortVideo, "file" | "title" | "seconds" | "bytes" | "language"> & {
+export type Publishable = Pick<ShortVideo, "file" | "title" | "seconds" | "bytes" | "language" | "set"> & {
   request?: ShortVideo["request"];
   draft?: Draft;
   /** Which of the engine's folders the file is in. A short's, unless said. */
   from?: "cartoons";
+  /** The film this is one language or shape of. A short says it with `set`. */
+  film?: string;
 };
+
+/** The videos put together by film, in the order they came. */
+export function byFilm(videos: Publishable[]): Publishable[][] {
+  const films = new Map<string, Publishable[]>();
+  for (const video of videos) {
+    const key = video.film ?? video.set ?? video.file;
+    films.set(key, [...(films.get(key) ?? []), video]);
+  }
+  return [...films.values()];
+}
 
 /** YouTube's own limits, so the fields can count down to them honestly. */
 export const TITLE_MAX = 100;
@@ -243,6 +255,12 @@ export function cartoonForYoutube(item: CartoonItem, usual: string, kind = "Cart
   };
 }
 
+/** The list a cartoon was made in, and where it stood in it. Nothing for one made alone. */
+const inList = (id: string) => {
+  const [, list, nth] = /^([0-9a-f]{16})-(\d+)$/.exec(id) ?? [];
+  return list ? { list, nth: Number(nth) } : undefined;
+};
+
 /**
  * Every cartoon from the same list of ideas, in the order they were asked for.
  *
@@ -250,10 +268,18 @@ export function cartoonForYoutube(item: CartoonItem, usual: string, kind = "Cart
  * languages of a film are numbered too, but they are inside it, in `also`.
  */
 export function sameList(item: CartoonItem, all: CartoonItem[]): CartoonItem[] {
-  const list = /^([0-9a-f]{16})-\d+$/.exec(item.id)?.[1];
+  const list = inList(item.id)?.list;
   if (!list) return [item];
-  const nth = (one: CartoonItem) => Number(one.id.slice(list.length + 1));
-  return all
-    .filter((one) => one.id.startsWith(`${list}-`) && Number.isInteger(nth(one)))
-    .sort((a, b) => nth(a) - nth(b));
+  return all.filter((one) => inList(one.id)?.list === list).sort((a, b) => inList(a.id)!.nth - inList(b.id)!.nth);
+}
+
+/** A page of the library with the films of one list put together, where the newest of them is. */
+export function byList(items: CartoonItem[]): CartoonItem[][] {
+  const seen = new Set<string>();
+  return items.flatMap((item) => {
+    if (seen.has(item.id)) return [];
+    const together = sameList(item, items);
+    for (const one of together) seen.add(one.id);
+    return [together];
+  });
 }

@@ -276,6 +276,8 @@ body {
 /* The Claude session: Claude's own colour whatever the page's is, because it
    is the one thing in the rail that is not about this app. */
 .usage { display: grid; gap: 7px; padding: 11px 13px 10px; border: 1px solid var(--border); border-radius: 11px; background: color-mix(in srgb, var(--surface) 60%, transparent); }
+button.usage { width: 100%; font: inherit; color: inherit; text-align: left; cursor: pointer; transition: border-color var(--fast), background var(--fast); }
+button.usage:hover { border-color: var(--border-strong); background: var(--surface); }
 .usage-who { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .usage-who strong { min-width: 0; font-size: 0.82rem; font-weight: 620; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-who i { flex: none; padding: 1px 7px; border-radius: var(--r-pill); background: color-mix(in srgb, #d97757 18%, transparent); color: var(--fg-soft); font-style: normal; font-size: 0.66rem; font-weight: 600; text-transform: capitalize; }
@@ -565,13 +567,17 @@ body {
    thing worth seeing from every screen. */
 .icon-btn.wide {
   width: auto;
-  grid-auto-flow: column;
+  /* A row whose name may shrink, or a long one spills out of the button
+     instead of ending in dots. */
+  display: inline-flex;
   align-items: center;
   gap: 7px;
   max-width: 190px;
   padding: 0 11px;
 }
+.icon-btn.wide > svg { flex: none; }
 .icon-btn.wide > span {
+  min-width: 0;
   font-size: 0.78rem;
   font-weight: 500;
   overflow: hidden;
@@ -859,6 +865,8 @@ textarea::placeholder { color: var(--muted); }
 .cast-teller > .hint { margin: 0; }
 .cast-voices > .hint:empty { display: none; }
 @media (max-width: 760px) { .cast-teller { grid-template-columns: auto minmax(0, 1fr); } .cast-teller > .hint { grid-column: 1 / -1; } }
+/* Where the others have a list to choose from, and this one is only told. */
+.cast-fixed { display: flex; align-items: center; min-height: 38px; font-size: 0.86rem; color: var(--muted); }
 .cast-label { margin-bottom: -3px; font-size: 0.72rem; color: var(--muted); }
 .dd-row.pictured { position: relative; }
 .dd-row.pictured > .pick-row { padding-right: 46px; }
@@ -1280,7 +1288,7 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
     padding-top: 0;
     border-top: none;
   }
-  .usage { flex: 0 0 auto; width: 84px; gap: 5px; padding: 5px 9px 7px; }
+  .usage, button.usage { flex: 0 0 auto; width: 84px; gap: 5px; padding: 5px 9px 7px; }
   .usage-who, .usage-line > span, .usage small { display: none; }
   .usage-line { justify-content: center; }
   .usage.off { width: auto; }
@@ -1378,7 +1386,8 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 
 /* ── Take history ───────────────────────────────────────────────────────── */
 
-.takes { display: grid; gap: 6px; }
+/* The column may be narrower than a row would like: titles are cut, not the card. */
+.takes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 
 .take {
   display: flex;
@@ -1396,6 +1405,65 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .take > .btn:last-child { margin-right: 10px; }
 .take:hover { border-color: var(--accent-line); background: color-mix(in srgb, var(--wash) 5%, var(--surface)); }
 .take.active { border-color: var(--accent); background: var(--accent-soft); }
+
+/* The films of one list of ideas, in one frame. */
+.take-batch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: calc(var(--r-md) + 4px);
+  background: var(--surface-2);
+}
+.take-batch.on { border-color: var(--accent-line); }
+.take-batch-head { display: flex; align-items: center; gap: 10px; padding: 0 3px 0 6px; font-size: 0.8rem; }
+.take-batch-head > .btn { flex: none; }
+.take-batch-fold {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 4px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.take-batch-fold:hover { background: var(--surface-3); }
+.take-batch-fold > svg { flex: none; color: var(--muted); transition: transform var(--fast); }
+.take-batch-fold[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.take-batch-fold > strong { flex: none; }
+.take-batch-fold > .take-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.8; }
+
+/* The same films above the player, to go from one to the next. */
+.batch-films { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; margin-top: 16px; scroll-margin-top: 110px; }
+.batch-film {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg-soft);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 550;
+  line-height: 1.6;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--fast), background var(--fast);
+}
+.batch-film:hover { border-color: var(--accent-line); }
+.batch-film.on { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+.batch-film video { flex: none; width: 34px; height: 54px; border-radius: var(--r-sm); object-fit: cover; background: #000; }
+.batch-film span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 .take-main {
   flex: 1;
@@ -1426,6 +1494,16 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 @media (max-width: 720px) {
   .take-main.costed, .take-main.costed.brief { grid-template-columns: minmax(0, 1fr); row-gap: 5px; }
   .costed > .cost { grid-column: 1; grid-row: auto; justify-self: start; }
+}
+
+/* Where the list itself is narrow, whatever the window is: the buttons of a
+   film go under its title instead of squeezing it away. */
+.film-takes { container-type: inline-size; }
+@container (max-width: 780px) {
+  .take:has(> .btn ~ .btn) { flex-wrap: wrap; justify-content: flex-end; }
+  .take:has(> .btn ~ .btn) > .take-main { flex: 1 0 100%; padding-bottom: 6px; }
+  .take:has(> .btn ~ .btn) > .btn { margin-bottom: 9px; }
+  .take:has(> .btn ~ .btn) > .cost-toggle { margin-bottom: 9px; }
 }
 
 .cost { --level: var(--muted); display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
@@ -1682,6 +1760,9 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .short-result.wide video { width: min(480px, 100%); aspect-ratio: 16 / 9; }
 .short-side { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; min-width: 0; }
 .short-side > strong { font-size: 0.95rem; }
+.covers { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.covers button { display: flex; flex-direction: column; gap: 4px; align-items: center; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 0.75rem; cursor: pointer; }
+.covers img { height: 150px; border-radius: var(--r-md); display: block; }
 
 /* A colour well, labelled, for the caption colours. */
 .swatch { display: inline-flex; align-items: center; gap: 9px; font-size: 0.8rem; color: var(--fg-soft); cursor: pointer; }
@@ -2478,10 +2559,54 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .yt-fields > .field { margin-top: 10px; }
 .yt-fields > .btn { align-self: flex-start; }
 
-/* Room between the choice and the fields it governs. */
-.yt-pick { margin-bottom: 10px; }
-.yt-pick input { flex: none; }
-.yt-pick > span { min-width: 0; }
+/* ── several at once ────────────────────────────────────────────────────
+   One film to a card: its picture on the left, and a line for each language
+   or shape of it. The words open under the line they belong to. */
+.send-film {
+  display: flex;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.send-still {
+  flex: 0 0 40px;
+  height: 64px;
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: #000;
+}
+.send-still video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.send-rows { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.send-row { padding: 5px 0; }
+.send-row + .send-row { border-top: 1px solid var(--border); }
+.send-line { display: flex; align-items: center; gap: 10px; min-height: 30px; }
+.send-line > * { flex: none; }
+.send-line > .yt-lang { margin-left: 0; }
+.send-line > .yt-badge { margin: 0 9px; }
+.send-line > .send-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.7;
+  cursor: pointer;
+}
+.send-row.off .send-title { color: var(--muted); font-weight: 500; }
+.send-row.off .yt-lang { opacity: 0.55; }
+.send-word { font-size: 0.76rem; font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.send-word.bad { color: var(--bad); }
+.send-open { padding: 10px 0 8px; }
+.send-row > .soc-states { margin: 4px 0 6px; }
+.send-row > .yt-said { margin: 4px 0 8px; }
+@media (max-width: 620px) {
+  .send-line { flex-wrap: wrap; }
+  .send-line > .send-title { order: 1; flex-basis: 100%; }
+}
 .yt-title {
   font-size: 0.88rem;
   font-weight: 600;
@@ -3595,3 +3720,89 @@ button.soc-shot { padding: 0; border: 0; background: none; font: inherit; font-w
 .dd-faces + span { flex: 1; }
 .dd-faces > .face { flex: none; width: 22px; height: 22px; font-size: 0.66rem; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 2px var(--surface); }
 .dd-faces > .face + .face { margin-left: -7px; }
+
+/* Token use, behind the Claude session card. */
+.vd-box.tokens-box { width: min(760px, 100%); height: min(800px, 92vh); max-height: none; }
+.tokens-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; }
+.tokens-sum { font-size: 0.84rem; color: var(--muted); }
+.tokens-sum strong { font-size: 1.7rem; font-weight: 650; letter-spacing: -0.02em; color: var(--fg); font-variant-numeric: tabular-nums; }
+.tokens-kinds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.tokens-kind { display: grid; gap: 6px; padding: 12px 13px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); color: var(--fg-soft); font: inherit; font-size: 0.78rem; text-align: left; cursor: pointer; transition: border-color var(--fast), background var(--fast); }
+.tokens-kind:hover { border-color: var(--accent-line); }
+.tokens-kind.active { border-color: var(--accent); background: var(--accent-soft); }
+.tokens-kind strong { font-size: 1.15rem; font-weight: 650; color: var(--fg); font-variant-numeric: tabular-nums; }
+.tokens-kind small { font-size: 0.72rem; color: var(--muted); }
+.tokens-kind > .cost-bar { grid-column: auto; grid-row: auto; }
+.tokens-list { margin: 16px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
+.tokens-list > li { border-bottom: 1px solid var(--border); }
+.tokens-row { display: grid; grid-template-columns: minmax(0, 1fr) 172px 30px; align-items: center; gap: 14px; min-height: 56px; padding: 8px 0; }
+.tokens-what { display: grid; gap: 2px; min-width: 0; font-size: 0.74rem; color: var(--muted); }
+.tokens-what strong { font-size: 0.86rem; font-weight: 550; line-height: 1.6; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tokens-none { font-size: 0.74rem; color: var(--muted); }
+.tokens-arrow > .cost-toggle { margin: 0; }
+/* One quiet line under the list: how many at the left, turning at the right. */
+.tokens-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; font-size: 0.78rem; color: var(--muted); }
+.tokens-pages > label { display: flex; align-items: center; gap: 8px; }
+.tokens-pages select { padding-top: 5px; padding-bottom: 5px; border-color: transparent; background-color: var(--surface-2); font-size: 0.78rem; cursor: pointer; }
+.tokens-pages > .cast-pages { margin: 0; font-size: inherit; }
+.tokens-pages .btn { padding: 6px 12px; border-color: transparent; background: var(--surface-2); font-size: 0.78rem; box-shadow: none; }
+.tokens-pages .btn:hover:not(:disabled) { background: var(--surface-3); }
+.tokens-pages + .tokens-foot { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 0.74rem; color: var(--muted); }
+.tokens-empty { margin: 28px 0; text-align: center; }
+.tokens-foot { margin-top: 14px; }
+@media (max-width: 640px) {
+  .tokens-kinds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tokens-row { grid-template-columns: minmax(0, 1fr) auto 30px; }
+}
+
+/* The two looks of a 3D explainer: a picture says it faster than the words. */
+.look-picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.look-pick {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.look-pick:hover:not(:disabled) { border-color: var(--muted); }
+.look-pick.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.look-pick:disabled { cursor: default; opacity: 0.6; }
+.look-pick img { width: 84px; height: 84px; flex: none; object-fit: cover; border-radius: 8px; }
+.look-pick span { display: grid; gap: 3px; min-width: 0; padding-right: 18px; }
+.look-pick small { color: var(--muted); line-height: 1.4; }
+.look-pick .pick-tick { position: absolute; top: 8px; right: 10px; }
+@media (max-width: 620px) { .look-picks { grid-template-columns: minmax(0, 1fr); } }
+
+/* A product promoted in the story: its words, then the banner that stands in the scene. */
+.promo { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.promo-in { margin-top: 12px; }
+.promo-words > .field:first-child { margin-top: 0; }
+.promo-time { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; font-size: 0.78rem; color: var(--fg-soft); }
+.promo-pic { display: flex; align-items: center; gap: 18px; margin-top: 12px; }
+.promo-pic > button { flex: none; padding: 0; cursor: pointer; font: inherit; overflow: hidden; border-radius: 6px; border: 1px solid var(--border); }
+.promo-pic > button:hover:not(:disabled) { border-color: var(--fg-soft); }
+.promo-say { flex: 1 1 0; min-width: 0; }
+.promo-say > .hint { margin: 0; }
+.promo-acts { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
+.promo-own { display: grid; place-items: center; background: #fff; }
+.promo-own img { display: block; max-width: 230px; max-height: 190px; }
+.promo-own.empty { width: 190px; height: 107px; border-style: dashed; background: none; color: var(--fg-soft); font-size: 0.8rem; }
+.promo-made { width: 88px; height: 176px; display: flex; flex-direction: column; background: #fff; }
+.promo-made img { flex: 1 1 0; min-height: 0; width: 100%; padding: 6px; object-fit: contain; }
+.promo-made b {
+  height: 27%; display: grid; place-items: center; padding: 2px 6px; overflow: hidden;
+  background: #3b4252; color: #fff; font-size: 0.72rem; line-height: 1.5; text-align: center; overflow-wrap: anywhere;
+}
+.promo-made.bare b { height: 100%; font-size: 0.9rem; background: #a8201a; }

@@ -9,6 +9,8 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { TokenUse } from "./TokenUse";
 import { getUsage, type ClaudeUsage as Usage } from "./shortsApi";
 
 const EVERY = 3 * 60_000;
@@ -23,6 +25,8 @@ function when(ms: number): string {
 
 export function ClaudeUsage() {
   const [usage, setUsage] = useState<Usage | null>(null);
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
 
   const read = useCallback(() => {
     if (document.hidden) return;
@@ -69,9 +73,13 @@ export function ClaudeUsage() {
   const level = percent >= 90 ? " full" : percent >= 75 ? " high" : "";
   const week = usage.week ? `This week: ${usage.week.percent}% used. ` : "";
   return (
-    <div
+    <>
+    <button
+      type="button"
       className={`usage${level}`}
-      title={`${account ? `Signed in as ${account.email}. ` : ""}${week}Everything your Claude account does counts, in VS Code too. Read at ${when(usage.at)}.`}
+      aria-haspopup="dialog"
+      onClick={() => setOpen(true)}
+      title={`Click to see what this app used its tokens on. ${account ? `Signed in as ${account.email}. ` : ""}${week}Everything your Claude account does counts, in VS Code too. Read at ${when(usage.at)}.`}
     >
       {account && (
         <span className="usage-who">
@@ -96,6 +104,9 @@ export function ClaudeUsage() {
         <i style={{ width: `${Math.min(100, percent)}%` }} />
       </span>
       {resets && <small>Resets at {when(resets)}</small>}
-    </div>
+    </button>
+    {/* On the body: the rail it sits in would clip it. */}
+    {open && createPortal(<TokenUse onClose={close} />, document.body)}
+    </>
   );
 }

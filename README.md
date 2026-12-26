@@ -67,7 +67,7 @@ Uploading needs your own Google client:
 
 To build an app that already has them, copy `.env.example` to `.env` and fill it in instead. Keys saved in Settings are used first. Never commit or share `.env`.
 
-Settings also keeps the keys of a Facebook app, and lists the Facebook Pages of each account you connect. On Shorts, Batch, Cartoon and 2D animation you then pick the Pages to post to.
+Settings also keeps the keys of a Facebook app, and lists the Facebook Pages of each account you connect. On Shorts, Batch, Cartoon, 2D animation and 3D explainer you then pick the Pages to post to.
 
 ## Build an installer
 

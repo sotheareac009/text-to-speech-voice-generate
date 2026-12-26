@@ -1131,7 +1131,7 @@ export default function Batch() {
                 </span>
                 {video.saved && (
                   <span className="hint muted" style={{ margin: 0 }} title={video.saved}>
-                    Your copy: {video.saved.split("/").slice(-2).join("/")}
+                    Saved in: {video.saved.split("/").slice(-2).join("/")}
                   </span>
                 )}
                 {video.spent && (

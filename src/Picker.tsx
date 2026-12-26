@@ -34,9 +34,10 @@ export type { Choice } from "./choices.ts";
  *
  * A module-level store rather than a fetch inside each screen: whichever
  * screen asks first does the work and the rest read the same answer. A
- * failure is not kept — the engine is usually still loading its model when
- * the window opens, and the next screen to ask should try again rather than
- * inherit a stale refusal.
+ * failure is not kept — the engine is usually still starting when the window
+ * opens, so a first request that fails is asked again until it is answered.
+ * Waiting for another screen to ask left the top bar showing a cloned voice's
+ * raw id for as long as the window stayed on one tab.
  *
  * It can also be asked again, which matters: cloning, renaming or deleting a
  * voice changes the list, and while each screen held its own copy a voice
@@ -45,6 +46,8 @@ export type { Choice } from "./choices.ts";
 let catalog: TunerCatalog | undefined;
 let why: string | undefined;
 let asked = false;
+let again: ReturnType<typeof setTimeout> | undefined;
+const RETRY_MS = 1500;
 
 export interface Tuner {
   catalog?: TunerCatalog;
@@ -69,10 +72,17 @@ async function load(): Promise<TunerCatalog | undefined> {
   try {
     catalog = await getTuner();
     why = undefined;
+    clearTimeout(again);
   } catch (reason: unknown) {
     why = reason instanceof Error ? reason.message : String(reason);
-    // Deliberately not left marked as asked, so the next screen tries again.
-    asked = false;
+    // Only until the first answer: a list already held is still good to show.
+    if (!catalog && watchers.size) {
+      clearTimeout(again);
+      again = setTimeout(() => void load(), RETRY_MS);
+    } else if (!catalog) {
+      // Nobody is looking any more, so the next screen to open asks afresh.
+      asked = false;
+    }
   }
   publish();
   return catalog;

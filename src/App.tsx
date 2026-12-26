@@ -49,7 +49,7 @@ import Batch from "./Batch";
 import { looksLikeScript, readScript, sceneLabel, spokenScenes } from "./script";
 import Explainer from "./Explainer";
 import Cartoon from "./Cartoon";
-import { FLAT } from "./filmKind.ts";
+import { FLAT, LESSON } from "./filmKind.ts";
 import { ClaudeUsage } from "./ClaudeUsage";
 import Images from "./Images";
 import { refreshVoices, useTuner } from "./Picker";
@@ -390,7 +390,7 @@ function loadTakes(): Take[] {
  * where files go, which theme — lives in Settings, so the screen you work on
  * holds only the things that change between one take and the next.
  */
-type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "cutout" | "explainer" | "images" | "settings";
+type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "cutout" | "explain3d" | "explainer" | "images" | "settings";
 
 const PAGES: {
   key: Page;
@@ -448,6 +448,13 @@ const PAGES: {
     title: "2D animation",
     blurb:
       "An idea becomes a flat 2D story, as a short or up to 10 minutes long.",
+  },
+  {
+    key: "explain3d",
+    label: "3D explainer",
+    title: "3D explainer",
+    blurb:
+      "An idea becomes a 3D video that shows how something works, narrated for you.",
   },
   {
     key: "explainer",
@@ -803,7 +810,7 @@ function App() {
       if (!made) throw new Error("Nothing was read.");
       remember(scene.body, made);
       setTakes((prev) =>
-        [{ clip: made, text: scene.body, voice: voiceLabel, at: Date.now() }, ...prev].slice(
+        [{ clip: made, text: scene.body, voice: takeVoice, at: Date.now() }, ...prev].slice(
           0,
           HISTORY_LIMIT,
         ),
@@ -922,7 +929,7 @@ function App() {
       // Newest first, and a script's scenes in the order they were read.
       setTakes((prev) =>
         [
-          ...fresh.map((one) => ({ ...one, voice: voiceLabel, at: Date.now() })).reverse(),
+          ...fresh.map((one) => ({ ...one, voice: takeVoice, at: Date.now() })).reverse(),
           ...prev,
         ].slice(0, HISTORY_LIMIT),
       );
@@ -1127,7 +1134,12 @@ function App() {
   const genElapsed = useElapsed(generating);
 
   // What the next Generate will use, in the words the picker uses for it.
-  const voiceLabel = chosen?.label ?? voiceNow ?? "Not chosen yet";
+  // Never the key: a cloned voice's is 32 letters and digits, which reads as the
+  // voice having been lost when the list has simply not arrived yet.
+  const voiceLabel =
+    chosen?.label ?? (!voiceNow ? "Not chosen yet" : catalog ? "Choose a voice" : "Loading voice…");
+  /** The same for a finished take, which keeps its label for good. */
+  const takeVoice = chosen?.label ?? "Your voice";
   const styleLabel = !voiceSettings.read
     ? "Undirected"
     : catalog?.styles.find((s) => s.key === voiceSettings.read)?.label ?? voiceSettings.read;
@@ -1525,13 +1537,13 @@ function App() {
                       onClick={() => onSave("telegram")}
                       disabled={busy}
                       title={
-                        "Save the Telegram voice file itself: OGG/Opus, mono, 32 kbps — the " +
+                        "Save a small OGG file (Opus, mono, 32 kbps), good for Telegram: the " +
                         "same encoding Telegram's own recorder sends. Attached as a file it " +
                         "arrives as an audio message; the waveform bubble needs Telegram's " +
                         "mic or a bot."
                       }
                     >
-                      {saving === "telegram" ? "Encoding…" : "Save voice message…"}
+                      {saving === "telegram" ? "Encoding…" : "Save OGG…"}
                     </button>
                     <span className="sep" />
                     {SHARE_ORDER.map((key) => (
@@ -1686,6 +1698,7 @@ function App() {
           {/* ── Explainer ──────────────────────────────────────────────── */}
           {keep("cartoon", <Cartoon />)}
           {keep("cutout", <Cartoon kind={FLAT} />)}
+          {keep("explain3d", <Cartoon kind={LESSON} />)}
           {keep("explainer", <Explainer />)}
 
           {/* ── Pictures ───────────────────────────────────────────────── */}
@@ -1858,6 +1871,14 @@ function Icon({ name }: { name: Page | "sun" | "moon" }) {
           <path d="M9.6 9h.01M14.4 9h.01" />
           <path d="M9.4 12.1c1.5 1.3 3.7 1.3 5.2 0" />
           <path d="M8.6 18.4 8 21.2M15.4 18.4l.6 2.8" />
+        </svg>
+      );
+    // A box, which is what 3D looks like in one line.
+    case "explain3d":
+      return (
+        <svg {...common}>
+          <path d="M12 3 20 7.4v9.2L12 21l-8-4.4V7.4z" />
+          <path d="M4 7.4 12 12l8-4.6M12 12v9" />
         </svg>
       );
     // A paper person with one arm up: flat, and pinned at the joints.

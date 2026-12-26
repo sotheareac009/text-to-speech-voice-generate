@@ -172,6 +172,7 @@ You can press **Pause** while either one is working. It finishes the line or scr
    - The characters you already have are listed below the button. Click one to use it (with **Test** or your own formula, you then choose who they play). You can also rename or delete them there.
 3. Choose the length (15 to 90 seconds), the shape (9:16, 16:9 or both), the languages, the captions and the music level.
 4. Press **Write the script**. Read it and correct it: this is the cheapest moment to change something.
+   With the **Test** formula you can also turn on **Promote a product or service** under the script. Type its name and a description, and choose how much it adds to the video: 10 or 15 seconds. For the banner, choose **Use my banner** and upload your finished one, wide or tall: it is shown whole, in its own shape. Or choose **Make it for me**, and one is made from the name and, if you add it, a picture of the product. Then press **Write the script**. Somebody in the story brings it up just before the ending, and the banner stands in the scene. Only what you write in the description is said about it. With **Several at once**, every story told with **Test** promotes the same thing. It works the same on the 2D animation page.
 5. Press **Make the cartoon**.
 
 A cartoon takes a long time, because every frame is drawn on your computer. You can pause and press **Resume** later. The voice and the frames already drawn are kept.
@@ -196,6 +197,17 @@ Flat 2D people in simple, colourful places, like many story channels on YouTube.
 You can pause at any time, even while it is speaking. **Resume** keeps every line already spoken.
 
 The first one takes about a minute longer, because the drawing kit sets itself up. It needs `brew install cairo pkgconf`.
+
+### 3D explainer
+
+A short 3D video that shows how something works or why something goes wrong. The steps are idea, script, then **Make the 3D explainer**. There is no story formula and no character to choose. These are different:
+
+- **Look.** *Bright cartoon* has black outlines and a blue sky, and suits an everyday problem and how it is fixed. *Look inside* is dark and shiny, and goes inside a thing, from big to small. **Get ideas from AI** finds ideas that suit the look you chose.
+- **Length.** From 15 to 90 seconds. Twenty to forty-five suits one clear explanation.
+- **Check the script.** It explains real things, so read it and check that it is true before you make the video.
+- **Time.** Most of the wait is Claude building the parts and checking its own pictures. Drawing the video takes a minute or two.
+
+Languages, 9:16 and 16:9, captions, **Change voice**, pause and **Resume**, lists of ideas and publishing work as they do on the Cartoon page.
 
 ### Explainer
 

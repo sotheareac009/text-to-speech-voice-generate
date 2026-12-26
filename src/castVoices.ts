@@ -130,6 +130,20 @@ export function ownNarrator(kept: Record<string, string>, voices: Voice[], formu
   return !voices.length || voices.some((one) => one.key === key) ? key : "";
 }
 
+/** Where a voice picked in the Main character formula is kept: apart, so it is that formula's only. */
+export const pickedSlot = (role: Role): string => `character:${role}`;
+
+/**
+ * The voices picked in the Main character formula. Nobody has one until it is
+ * picked: the narrator reads for them. One deleted since goes back to that.
+ */
+export const pickedVoices = (kept: Record<string, string>, voices: Voice[]): Record<Role, string> =>
+  Object.fromEntries(
+    ROLES.map(({ key }) => [key, kept[pickedSlot(key)] ?? ""] as const).filter(
+      ([, key]) => key && (!voices.length || voices.some((one) => one.key === key)),
+    ),
+  );
+
 /** The people who share a voice with somebody, so the page can say so. */
 export function sharing(chosen: Record<Role, string>, narrator: string, called: string, own?: OwnFormula): string[][] {
   const by = new Map<string, string[]>([[narrator, ["Narrator"]]]);

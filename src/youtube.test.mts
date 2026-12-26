@@ -4,7 +4,7 @@
  * Run it with:  node src/youtube.test.mts
  */
 import assert from "node:assert/strict";
-import { cartoonForYoutube, draftFor, sameList } from "./youtube.ts";
+import { byFilm, byList, cartoonForYoutube, draftFor, sameList } from "./youtube.ts";
 import type { CartoonItem } from "./shortsApi.ts";
 
 const film = (id: string, more: Partial<CartoonItem> = {}): CartoonItem =>
@@ -45,6 +45,18 @@ check("a list is put back in the order it was asked for", () => {
   const all = [film(`${id}-10`), film(`${id}-2`), film("103808ff1fcf4425"), film(`${id}-1`)];
   assert.deepEqual(sameList(all[1], all).map((one) => one.id), [`${id}-1`, `${id}-2`, `${id}-10`]);
   assert.deepEqual(sameList(all[2], all), [all[2]]);
+});
+check("the languages of one film are put together, and a film alone stays alone", () => {
+  const one = (file: string, more = {}) => ({ file, title: file, seconds: 1, bytes: 1, ...more });
+  const got = byFilm([one("a", { film: "1" }), one("b", { film: "2" }), one("c", { film: "1" }), one("d", { set: "s" }), one("e"), one("f", { set: "s" })]);
+  assert.deepEqual(got.map((film) => film.map((video) => video.file)), [["a", "c"], ["b"], ["d", "f"], ["e"]]);
+});
+check("the library shows the films of one list together, where the newest one is", () => {
+  const id = "a012151faddd4893";
+  const all = [film("103808ff1fcf4425"), film(`${id}-3`), film("203808ff1fcf4425"), film(`${id}-1`), film("303808ff1fcf4425-1")];
+  assert.deepEqual(byList(all).map((some) => some.map((one) => one.id)), [
+    ["103808ff1fcf4425"], [`${id}-1`, `${id}-3`], ["203808ff1fcf4425"], ["303808ff1fcf4425-1"],
+  ]);
 });
 
 process.exit(failed ? 1 : 0);

@@ -2,14 +2,14 @@
 const SIDE = 1024;
 
 /** A picture somebody chose, small enough to send, as a data URL. */
-export async function shrink(file: Blob): Promise<string> {
+export async function shrink(file: Blob, side = SIDE): Promise<string> {
   const from = URL.createObjectURL(file);
   try {
     // Through an <img>, which opens whatever this window can show, HEIC included.
     const seen = new Image();
     seen.src = from;
     await seen.decode();
-    const by = Math.min(1, SIDE / Math.max(seen.naturalWidth, seen.naturalHeight));
+    const by = Math.min(1, side / Math.max(seen.naturalWidth, seen.naturalHeight));
     const paper = document.createElement("canvas");
     paper.width = Math.max(1, Math.round(seen.naturalWidth * by));
     paper.height = Math.max(1, Math.round(seen.naturalHeight * by));

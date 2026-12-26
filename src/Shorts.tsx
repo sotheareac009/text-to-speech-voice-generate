@@ -12,6 +12,7 @@
  * says what to type, rather than showing dead controls.
  */
 
+import CoverPictures from "./CoverPictures";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -1983,7 +1984,7 @@ export default function Shorts() {
               </span>
               {one.saved && (
                 <span className="hint muted" style={{ margin: 0 }}>
-                  Your copy is in <code>{one.saved}</code>
+                  Saved in <code>{one.saved}</code>
                 </span>
               )}
               {/*
@@ -1993,6 +1994,7 @@ export default function Shorts() {
                 * repeated.
                 */}
               {madeWith(one) && <span className="made-with">{madeWith(one)}</span>}
+              <CoverPictures covers={one.covers} urlOf={videoUrl} onOpen={(file) => saveFile(file, setError)} />
               <button className="btn ghost tiny" onClick={() => saveFile(one.file, setError)}>
                 {isTauri() ? "Show the MP4 in Finder" : "Download MP4"}
               </button>

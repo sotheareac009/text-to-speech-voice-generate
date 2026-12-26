@@ -73,6 +73,7 @@ export type Use = "put" | "write" | "make";
 export function IdeaFinder({ formula, page: other, pickOne, noScripts, several, room, isMade, one: single, many: plural, written, disabled, onFind, onUse }: IdeaFinderProps) {
   const kind = useKind();
   const page = other ?? kind.page;
+  const lesson = kind.style === "explain3d";
   const slot = `${page}.ideaFinder`;
   const [kept, setKept] = useState<Kept>(() => {
     try {
@@ -277,7 +278,7 @@ export function IdeaFinder({ formula, page: other, pickOne, noScripts, several, 
                 ? video
                   ? "Watching the video and thinking. This can take a minute or two."
                   : "Thinking. This can take a minute."
-                : other ? `The ideas suit your video: ${formula}.` : `The ideas follow your story formula, ${formula}.`}
+                : other ? `The ideas suit your video: ${formula}.` : lesson ? `The ideas suit the look you chose: ${formula}.` : `The ideas follow your story formula, ${formula}.`}
             </span>
             {(ideas.length > 0 || !!wanted || moods.length > 0 || !!video) && (
               <button
@@ -320,7 +321,7 @@ export function IdeaFinder({ formula, page: other, pickOne, noScripts, several, 
                 <p className="hint muted">
                   {other
                     ? `These were found for ${from}. Press Generate new for ideas that suit ${formula}.`
-                    : `These were found for the formula ${from}. Press Generate new for ideas that follow ${formula}.`}
+                    : `These were found for ${lesson ? "the look" : "the formula"} ${from}. Press Generate new for ideas that ${lesson ? "suit" : "follow"} ${formula}.`}
                 </p>
               )}
               <div className="own-ai-go idea-foot">

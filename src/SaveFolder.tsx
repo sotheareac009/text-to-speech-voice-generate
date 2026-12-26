@@ -1,15 +1,15 @@
 /**
- * Where your own copy of each finished video goes.
+ * Where each finished video goes.
  *
  * The engine's library is flat and named for the machine: a title is slugged
  * to ASCII, so every Khmer title becomes the same word and a batch of three
  * lands as `short_<id>-1`, `-2` and `-3`. Nobody can tell those apart without
  * opening all three.
  *
- * Give it a folder and the engine puts a copy of each video in a folder of its
+ * Give it a folder and the engine puts each video in a folder of its
  * own inside it, named after that video — three videos, three folders you can
- * read. Leave it empty and nothing is copied, which is what the app did before
- * this existed.
+ * read. The video is moved there, so it takes room once. Leave it empty and it stays in
+ * the library.
  *
  * **Browse is the system's own panel**, not a list drawn in here. A webview
  * cannot produce a path at all — `showDirectoryPicker` gives the page a handle
@@ -57,7 +57,7 @@ export function SaveFolder({
       <div className="shorts-row">
         <label className="field grow" style={{ marginTop: 0 }}>
           <span>
-            Save a copy to — each video gets its own folder in here, with its own
+            Save to — each video gets its own folder in here, with its own
             title on it
           </span>
           <input

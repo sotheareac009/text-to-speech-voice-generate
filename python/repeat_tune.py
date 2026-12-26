@@ -15,6 +15,8 @@ cannot be found with confidence the audio is returned as it came.
 
 from __future__ import annotations
 
+import traceback
+
 import librosa
 import numpy as np
 
@@ -36,10 +38,15 @@ _STEP = 0.01  # seconds a frame
 
 
 def _shapes(x: np.ndarray, sr: int) -> np.ndarray:
-    return librosa.feature.mfcc(
+    shapes = librosa.feature.mfcc(
         y=x, sr=sr, n_mfcc=13, n_fft=1024 * max(1, sr // 24000),
         hop_length=int(_STEP * sr), n_mels=40,
     )[1:]
+    # Silence has no shape at all, and the angle to nothing is not a number: on
+    # some computers it comes out as exactly nought, and the read was lost to it.
+    # A trace of something in every frame makes silence like silence and unlike
+    # speech, and is far too small to change how speech compares.
+    return np.vstack([shapes, np.full((1, shapes.shape[1]), 1e-3, dtype=shapes.dtype)])
 
 
 def _word(before: str, after: str) -> str:
@@ -116,7 +123,7 @@ def _find(
                     + 0.02 * abs(one + two - 2 * size / _STEP) / (size / _STEP)
                 )
                 if score <= SAME and (best is None or biased < best[0]):
-                    best = (biased, (c - one) * _STEP, c * _STEP, (c + two) * _STEP)
+                    best = (biased, max(0, c - one) * _STEP, c * _STEP, (c + two) * _STEP)
     return best[1:] if best else None
 
 
@@ -183,8 +190,21 @@ def _bend(x: np.ndarray, sr: int, f0: np.ndarray, lift: np.ndarray) -> np.ndarra
 
 
 def tune_repeats(audio: np.ndarray, chunk: str, sample_rate: int, link: str) -> np.ndarray:
-    """Say every ៗ in this chunk with the second copy above the first."""
+    """Say every ៗ in this chunk with the second copy above the first.
+
+    A finish, and never worth the read: whatever goes wrong in here, the words
+    were spoken, so they are returned as they came.
+    """
     x = np.asarray(audio, dtype="float32").reshape(-1)
+    try:
+        out = _tune(x, chunk, sample_rate, link)
+    except Exception:  # noqa: BLE001
+        print("[engine] a ៗ was left as it was spoken:\n" + traceback.format_exc(), flush=True)
+        return x
+    return out if out.size == x.size and np.isfinite(out).all() else x
+
+
+def _tune(x: np.ndarray, chunk: str, sample_rate: int, link: str) -> np.ndarray:
     ats = [i for i, ch in enumerate(chunk) if ch == link]
     if not ats or x.size < 0.3 * sample_rate:
         return x

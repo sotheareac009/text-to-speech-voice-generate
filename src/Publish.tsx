@@ -27,6 +27,7 @@ import WhenPick from "./When";
 import { GAPS, gapHours, tomorrowMorning, whenReads } from "./clock";
 import { cartoonPath, filePath } from "./shortsApi";
 import { clock, grow, stillOf } from "./panelBits";
+import { SendList } from "./SendList";
 import {
   DESCRIPTION_MAX,
   TITLE_MAX,
@@ -297,6 +298,8 @@ export function Publish({ videos }: { videos: Publishable[] }) {
   );
   const uploaded = videos.filter((video) => rows[video.file]?.state === "done").length;
   const many = videos.length > 1;
+  /** What YouTube made of them, when that is not what was asked for. */
+  const changed = videos.map((video) => rows[video.file]?.became).find(Boolean);
   const left = videos.filter((video) => rows[video.file]?.state !== "done");
   const allPicked = left.length > 0 && left.every((video) => rows[video.file]?.picked);
 
@@ -418,23 +421,47 @@ export function Publish({ videos }: { videos: Publishable[] }) {
                 </div>
               )}
 
-              <div className="yt-list">
-                {videos.map((video) => {
-                  const row = rows[video.file];
-                  if (!row) return null;
-                  return (
-                    <Item
-                      key={video.file}
-                      video={video}
-                      row={row}
-                      many={many}
-                      busy={busy}
-                      privacy={privacy}
-                      onEdit={(patch) => edit(video.file, patch)}
-                    />
-                  );
-                })}
-              </div>
+              {many ? (
+                <SendList
+                  videos={videos}
+                  busy={busy}
+                  onPick={(video, picked) => edit(video.file, { picked })}
+                  fields={(video) => (
+                    <Words row={rows[video.file]} busy={busy} onEdit={(patch) => edit(video.file, patch)} />
+                  )}
+                  send={(video) => {
+                    const row = rows[video.file];
+                    return (
+                      row && {
+                        picked: row.picked,
+                        title: row.title,
+                        done: row.state === "done",
+                        state: <Standing row={row} privacy={privacy} />,
+                        below: row.why && <p className="note bad yt-said">{row.why}</p>,
+                      }
+                    );
+                  }}
+                />
+              ) : (
+                <div className="yt-list">
+                  {videos.map((video) => {
+                    const row = rows[video.file];
+                    if (!row) return null;
+                    return (
+                      <Item
+                        key={video.file}
+                        video={video}
+                        row={row}
+                        busy={busy}
+                        privacy={privacy}
+                        onEdit={(patch) => edit(video.file, patch)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+              {/* Once for the lot: it is the same for every one of them. */}
+              {many && changed && <Became became={changed} privacy={privacy} some />}
 
               {waiting.length === 0 && uploaded > 0 ? (
                 <div className="yt-foot all-up">
@@ -685,21 +712,18 @@ function Card({
 function Item({
   video,
   row,
-  many,
   busy,
   privacy,
   onEdit,
 }: {
   video: Publishable;
   row: Row;
-  many: boolean;
   busy: boolean;
   privacy: Privacy;
   onEdit: (patch: Partial<Row>) => void;
 }) {
   const done = row.state === "done";
   const climbing = row.state === "going" && row.total > 0;
-  const near = (now: number, most: number) => (now > most * 0.9 ? "yt-count near" : "yt-count");
 
   return (
     <div className={done ? "yt-item done" : "yt-item"}>
@@ -741,56 +765,7 @@ function Item({
             )}
           </>
         ) : (
-          <>
-            {many && (
-              <label className="switch yt-pick">
-                <input
-                  type="checkbox"
-                  checked={row.picked}
-                  disabled={busy}
-                  onChange={(e) => onEdit({ picked: e.target.checked })}
-                />
-                <span>{row.picked ? "Sending this one" : "Skipping this one"}</span>
-                {/* Which language this file is. The titles are in different
-                    languages, so without it the only way to tell two cuts of
-                    one short apart is to read a script you may not read. */}
-                {video.language && <i className="yt-lang">{video.language}</i>}
-              </label>
-            )}
-
-            <label className="field" style={{ marginTop: 0 }}>
-              <span className="yt-label">
-                Title <i className={near(row.title.length, TITLE_MAX)}>{row.title.length}/{TITLE_MAX}</i>
-              </span>
-              <input
-                type="text"
-                value={row.title}
-                maxLength={TITLE_MAX}
-                disabled={busy}
-                onChange={(e) => onEdit({ title: e.target.value })}
-              />
-            </label>
-
-            <label className="field">
-              <span className="yt-label">
-                Description{" "}
-                <i className={near(row.description.length, DESCRIPTION_MAX)}>
-                  {row.description.length}/{DESCRIPTION_MAX}
-                </i>
-              </span>
-              <textarea
-                ref={grow}
-                className="yt-text"
-                value={row.description}
-                maxLength={DESCRIPTION_MAX}
-                disabled={busy}
-                onChange={(e) => {
-                  grow(e.target);
-                  onEdit({ description: e.target.value });
-                }}
-              />
-            </label>
-          </>
+          <Words row={row} busy={busy} onEdit={onEdit} />
         )}
 
         {climbing && (
@@ -805,16 +780,84 @@ function Item({
         )}
         {row.state === "going" && !climbing && <p className="hint muted">Starting the upload…</p>}
 
-        {row.became && (
-          <p className="note yt-said">
-            YouTube published this as <strong>{row.became}</strong>, not {privacy}. That is what
-            it does with every upload made through the API until the Google project behind this
-            sign-in has passed YouTube's API audit. The video is really there — switch it in
-            YouTube Studio, or apply for the audit once.
-          </p>
-        )}
+        {row.became && <Became became={row.became} privacy={privacy} />}
         {row.why && <p className="note bad yt-said">{row.why}</p>}
       </div>
     </div>
+  );
+}
+
+/** The title and the description one video goes up with. */
+function Words({ row, busy, onEdit }: { row: Row; busy: boolean; onEdit: (patch: Partial<Row>) => void }) {
+  const near = (now: number, most: number) => (now > most * 0.9 ? "yt-count near" : "yt-count");
+  return (
+    <>
+      <label className="field" style={{ marginTop: 0 }}>
+        <span className="yt-label">
+          Title <i className={near(row.title.length, TITLE_MAX)}>{row.title.length}/{TITLE_MAX}</i>
+        </span>
+        <input
+          type="text"
+          value={row.title}
+          maxLength={TITLE_MAX}
+          disabled={busy}
+          onChange={(e) => onEdit({ title: e.target.value })}
+        />
+      </label>
+
+      <label className="field">
+        <span className="yt-label">
+          Description{" "}
+          <i className={near(row.description.length, DESCRIPTION_MAX)}>
+            {row.description.length}/{DESCRIPTION_MAX}
+          </i>
+        </span>
+        <textarea
+          ref={grow}
+          className="yt-text"
+          value={row.description}
+          maxLength={DESCRIPTION_MAX}
+          disabled={busy}
+          onChange={(e) => {
+            grow(e.target);
+            onEdit({ description: e.target.value });
+          }}
+        />
+      </label>
+    </>
+  );
+}
+
+/** Where one video of several has got to, in the room a line has. */
+function Standing({ row, privacy }: { row: Row; privacy: Privacy }) {
+  if (row.state === "going") {
+    const up = row.total > 0 ? Math.round((row.sent / row.total) * 100) : 0;
+    return <span className="send-word" role="status">{up ? `Uploading ${up}%` : "Starting…"}</span>;
+  }
+  if (row.state === "failed") return <span className="send-word bad" role="status">Not uploaded</span>;
+  if (row.state !== "done") return null;
+  return (
+    <>
+      {row.goesAt ? (
+        <span className="yt-tag when">Public on {whenReads(row.goesAt)}</span>
+      ) : (
+        <span className="yt-tag">{row.became ?? privacy}</span>
+      )}
+      {row.url && (
+        <button className="btn ghost tiny" onClick={() => void openUrl(row.url!)}>
+          Watch ↗
+        </button>
+      )}
+    </>
+  );
+}
+
+function Became({ became, privacy, some }: { became: string; privacy: Privacy; some?: boolean }) {
+  return (
+    <p className="note yt-said">
+      YouTube published {some ? "some of these" : "this"} as <strong>{became}</strong>, not {privacy}. That is what it does with every upload made
+      through the API until the Google project behind this sign-in has passed YouTube's API audit. {some ? "The videos are" : "The video is"} really
+      there — switch {some ? "them" : "it"} in YouTube Studio, or apply for the audit once.
+    </p>
   );
 }

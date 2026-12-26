@@ -1,7 +1,7 @@
 /**
- * The two kinds of animated film the engine makes, which share one page.
+ * The kinds of animated film the engine makes, which share one page.
  *
- * Everything the person does is the same for both: an idea, a formula, the
+ * Everything the person does is the same for all: an idea, a formula, the
  * characters, their voices, a script to read, and a film. What differs is how
  * it is drawn, how long that takes, and what it is called, and that is here.
  */
@@ -55,6 +55,18 @@ export const FLAT: FilmKind = {
   picture: (id) => castImage(id, "cutout"),
 };
 
+/** Drawn on the graphics chip, so the length hardly matters: planning and building it is most of the wait. */
+export const LESSON: FilmKind = {
+  style: "explain3d",
+  page: "explain3d",
+  one: "3D explainer",
+  many: "3D explainers",
+  Many: "3D explainers",
+  lengths: [15, 20, 30, 45, 60, 90],
+  minutes: (seconds) => 14 + seconds / 6,
+  picture: (id) => castImage(id),
+};
+
 export const KindContext = createContext<FilmKind>(TOON);
 export const useKind = () => useContext(KindContext);
 
@@ -71,7 +83,7 @@ export function inWords(minutes: number): string {
   return rest ? `about ${name} and ${rest} minutes` : `about ${name}`;
 }
 
-/** What the 2D page starts from when it has no setting of its own: the Cartoon page's. */
+/** What the other pages start from when they have no setting of their own: the Cartoon page's. */
 const SHARED = new Set(["castVoices", "ownFormulas", "formula", "langs", "language", "music", "captions", "captionsAt"]);
 
 /** A page's own setting, as text, or null. */

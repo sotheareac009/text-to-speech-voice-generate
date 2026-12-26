@@ -45,8 +45,19 @@ export interface Script {
   musicMood: "upbeat" | "calm" | "dramatic" | "mysterious" | "inspiring";
 }
 
+/** The pictures to post a video with, by name, beside the video. Absent on one from before they were made. */
+export interface Covers {
+  /** 3:4, the piece TikTok shows on a profile. */
+  tiktok?: string;
+  /** 9:16, for Facebook Reels. */
+  reel?: string;
+  wide?: string;
+  made: number;
+}
+
 export interface ShortVideo {
   id: string;
+  covers?: Covers;
   /** The Claude tokens its words took. Absent when no record of it is left. */
   spent?: Spent;
   /** What it was made of, so opening it restores the whole workbench. */
@@ -838,8 +849,8 @@ export const getSpentSoFar = (work: string): Promise<{ steps: SpentStep[]; frame
 /** 9:16 for a phone, 16:9 for a screen. */
 export type Shape = "tall" | "wide";
 
-/** How a cartoon's story is told. */
-export type Formula = "character" | "skill" | "test" | "own";
+/** How a cartoon's story is told. `voiced` is `character` with a voice picked for somebody in it. */
+export type Formula = "character" | "skill" | "test" | "own" | "voiced";
 
 /** A formula somebody wrote, as the engine keeps it. */
 export interface OwnFormula {
@@ -937,6 +948,7 @@ export async function deleteFormula(id: string): Promise<void> {
 
 export interface CartoonItem {
   id: string;
+  covers?: Covers;
   title: string;
   file: string;
   seconds: number;
@@ -1030,7 +1042,9 @@ export interface ClaudeUsage {
 }
 
 /** How a film is drawn: the Cartoon page's painted world, or flat 2D people. */
-export type FilmStyle = "toon" | "cutout";
+export type FilmStyle = "toon" | "cutout" | "explain3d";
+/** The two looks of a 3D explainer: a bright cartoon, or a dark studio that goes inside things. */
+export type LessonLook = "toon" | "inside";
 
 /** Null when there is no engine, or one from before it could be asked. */
 export const getUsage = (): Promise<ClaudeUsage | null> =>
@@ -1053,6 +1067,7 @@ export const getCartoons = (page: number, size: number, open = "", style: FilmSt
       );
     }
     const got = (await r.json()) as {
+      style?: FilmStyle;
       shortest: number;
       longest: number;
       items: CartoonItem[];
@@ -1060,8 +1075,8 @@ export const getCartoons = (page: number, size: number, open = "", style: FilmSt
       lastSpent?: Spent;
       sameList?: CartoonItem[];
     };
-    // One from before 2D films would answer with the cartoons, and make one.
-    if (style === "cutout" && got.longest < 600)
+    // One from before a kind of film would answer with the cartoons, and make one.
+    if ((style === "cutout" && got.longest < 600) || (style === "explain3d" && got.style !== style))
       throw new Error("The shorts engine is an older version. Restart it, then try again.");
     // An older engine sends every film and neither of the two.
     const every = got.pages === undefined ? got.items : undefined;
@@ -1073,6 +1088,15 @@ export const getCartoons = (page: number, size: number, open = "", style: FilmSt
         : got.lastSpent,
       sameList: every ?? got.sameList ?? [],
     };
+  });
+
+/** Every film of a style, for adding up what they cost. */
+export const getAllCartoons = (style: FilmStyle): Promise<CartoonItem[]> =>
+  fetch(`${BASE}/api/cartoons?style=${style}`).then(async (r) => {
+    if (!r.ok) throw new Error(`The shorts engine answered ${r.status}.`);
+    const got = (await r.json()) as { items: CartoonItem[]; longest: number; style?: FilmStyle };
+    // One from before a kind of film ignores the style and sends the cartoons.
+    return (style === "cutout" && got.longest < 600) || (style === "explain3d" && got.style !== style) ? [] : got.items;
   });
 
 /** The script on its own, to read and edit before anything is spoken. */
@@ -1137,8 +1161,44 @@ export async function findShortIdeas(ask: {
 export const getShortIdeasMade = (): Promise<string[]> =>
   fetch(`${BASE}/api/shorts/made`).then(async (r) => (r.ok ? ((await r.json()) as { ideas: string[] }).ideas : []));
 
+/** A product or a service told about inside the story, and shown on a banner in the scene. */
+export interface Promo {
+  name: string;
+  about: string;
+  /** What it adds to the film: 10 or 15. */
+  seconds: number;
+  /** The product, for a banner the engine makes. As the engine keeps it. */
+  picture?: string;
+  /** A whole banner of their own, wide or tall, shown as it is. */
+  banner?: string;
+}
+export const promoUrl = (picture: string) => `${BASE}/promo/${encodeURIComponent(picture)}`;
+
+const NO_PROMO_YET = "This shorts engine cannot promote a product yet. Restart the shorts engine, then try again.";
+async function sendPromo(picture: string): Promise<{ picture?: string; error?: string } | null> {
+  const res = await fetch(`${BASE}/api/cartoon/promo`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ picture }),
+  });
+  if (res.status === 404) return null;
+  return (await res.json().catch(() => ({}))) as { picture?: string; error?: string };
+}
+/** Keep a picture for the banner; what comes back is its name. */
+export async function keepPromoPicture(data: string): Promise<string> {
+  const got = await sendPromo(data);
+  if (!got) throw new Error(NO_PROMO_YET);
+  if (!got.picture) throw new Error(got.error || "That picture could not be kept. Try again.");
+  return got.picture;
+}
+/** An older engine would leave the promotion out without a word. Asked with no picture, only a new one answers. */
+export async function checkPromo(): Promise<void> {
+  if (!(await sendPromo(""))) throw new Error(NO_PROMO_YET);
+}
+
 export const writeCartoonScript = (body: {
   style?: FilmStyle;
+  look?: LessonLook;
   idea: string;
   seconds: number;
   language: string;
@@ -1146,6 +1206,8 @@ export const writeCartoonScript = (body: {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
+  /** Something to promote in the story. Only the `test` formula does. */
+  promo?: Promo;
   /** A voice for each person who talks. Only the `test` formula has any. */
   voices?: RoleVoices;
   /** The channel's standing character. Empty means the engine's default. */
@@ -1266,6 +1328,7 @@ export const previewCharacter = async (body: {
 
 export const startCartoon = (body: {
   style?: FilmStyle;
+  look?: LessonLook;
   idea: string;
   seconds: number;
   script?: string;
@@ -1281,6 +1344,8 @@ export const startCartoon = (body: {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
+  /** Something to promote in the story. Only the `test` formula does. */
+  promo?: Promo;
   /** A voice for each person who talks. Only the `test` formula has any. */
   voices?: RoleVoices;
   /**
@@ -1332,6 +1397,8 @@ export interface UnfinishedCartoon {
    * version is left, which is minutes rather than an hour.
    */
   stage: "animation" | "languages";
+  /** What it has cost so far, across every attempt. */
+  spent?: Spent;
   /** Not all spoken yet, so its length and frames are not known. */
   voiced?: false;
   /** The language the picture was cut to. */
@@ -1416,7 +1483,9 @@ export const getUnfinishedCartoons = (style: FilmStyle = "toon"): Promise<Unfini
     // An engine from before this existed has no such route, and an empty list
     // is the honest answer: there is nothing it could offer to carry on.
     if (!r.ok) return { auto: false, items: [], batches: [] };
-    const got = (await r.json()) as Partial<UnfinishedCartoons>;
+    const got = (await r.json()) as Partial<UnfinishedCartoons> & { style?: FilmStyle };
+    // One from before 3D explainers sends the cartoons, which are not this page's to carry on or discard.
+    if (style === "explain3d" && got.style !== style) return { auto: false, items: [], batches: [] };
     // An engine from between the two also answers, with only half of this.
     return { auto: got.auto ?? false, items: got.items ?? [], batches: got.batches ?? [] };
   });
@@ -1455,6 +1524,8 @@ export interface CartoonIdea {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
+  /** What is promoted in it. Only the `test` formula does. */
+  promo?: Promo;
   /** Its people's voices, when they are not the rest of the list's. */
   voices?: RoleVoices;
   /** What that script calls the main character, when the list says another name now. */
@@ -1467,6 +1538,7 @@ export const getIdeasMade = (style: FilmStyle = "toon"): Promise<string[]> =>
 
 export const startCartoonBatch = (body: {
   style?: FilmStyle;
+  look?: LessonLook;
   ideas: CartoonIdea[];
   seconds: number;
   language: string;
@@ -1475,6 +1547,8 @@ export const startCartoonBatch = (body: {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
+  /** Something to promote in the story. Only the `test` formula does. */
+  promo?: Promo;
   /** A voice for each person who talks. Only the `test` formula has any. */
   voices?: RoleVoices;
   character?: string;
@@ -1516,6 +1590,10 @@ export const resumeCartoon = (id: string) =>
 /** Draw a finished one again in 16:9. Its script, voice and sound are kept, and no tokens are spent. */
 export const makeCartoonWide = (id: string) =>
   post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/wide`, {});
+
+/** New covers for a finished film, in every language and shape it has. Claude writes the few words on them. */
+export const makeCartoonCover = (id: string) =>
+  post<{ jobId: string }>(`/api/cartoon/${encodeURIComponent(id)}/cover`, {});
 
 /** Who speaks in a finished film now. `people` are the ones besides the narrator. */
 export interface CartoonVoices {

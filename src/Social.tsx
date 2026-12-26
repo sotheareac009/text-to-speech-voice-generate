@@ -10,6 +10,7 @@ import { Dropdown } from "./Dropdown";
 import { everyPage, facebookDesk, facebookPages, facebookPublish, type FacebookPage } from "./facebookApi";
 import { cartoonPath, filePath } from "./shortsApi";
 import { clock, grow, stillOf } from "./panelBits";
+import { SendList } from "./SendList";
 import { draftFor, DESCRIPTION_MAX, TITLE_MAX, type Publishable } from "./youtube";
 import {
   shotUrl,
@@ -361,6 +362,19 @@ export function Social({ videos }: { videos: Publishable[] }) {
   const many = videos.length > 1;
   const unsigned = !direct && sending.some((one) => !one.signedIn);
   const active = busy || paging;
+  /** Where one video got to, once a run is on. */
+  const gotTo = (file: string) => {
+    const mine = run?.targets.filter((one) => one.file === file) ?? [];
+    if (!mine.length && !pagePosts[file]?.length) return null;
+    return (
+      <div className="soc-states">
+        {pagePosts[file]?.map((post) => <PageMark key={post.page} post={post} upTo={upTo} />)}
+        {mine.map((target) => (
+          <Mark key={target.platform} target={target} />
+        ))}
+      </div>
+    );
+  };
   /* How many posts the button makes. Those that are up already are not made again. */
   const count = direct
     ? chosen.reduce((n, video) => n + chosenPages.filter((page) => !isUp(pagePosts[video.file]?.find((one) => one.page === page.id), draft)).length, 0)
@@ -505,71 +519,39 @@ export function Social({ videos }: { videos: Publishable[] }) {
       {problem && <p className="note bad">{problem}</p>}
 
       {/* ── what goes ─────────────────────────────────────────────────── */}
-      <div className="yt-list">
-        {videos.map((video) => {
-          const row = rows[video.file];
-          if (!row) return null;
-          const mine = run?.targets.filter((one) => one.file === video.file) ?? [];
-          return (
-            <div key={video.file} className="yt-item">
-              <div className="yt-thumb">
-                <video src={stillOf(video.file, video.from)} muted playsInline preload="metadata" />
-                <span className="yt-dur">{clock(video.seconds)}</span>
+      {many ? (
+        <SendList
+          videos={videos}
+          busy={active}
+          onPick={(video, picked) => edit(video.file, { picked })}
+          fields={(video) => (
+            <Words row={rows[video.file]} busy={active} onEdit={(patch) => edit(video.file, patch)} />
+          )}
+          send={(video) => {
+            const row = rows[video.file];
+            return row && { picked: row.picked, title: row.title, below: gotTo(video.file) };
+          }}
+        />
+      ) : (
+        <div className="yt-list">
+          {videos.map((video) => {
+            const row = rows[video.file];
+            if (!row) return null;
+            return (
+              <div key={video.file} className="yt-item">
+                <div className="yt-thumb">
+                  <video src={stillOf(video.file, video.from)} muted playsInline preload="metadata" />
+                  <span className="yt-dur">{clock(video.seconds)}</span>
+                </div>
+                <div className="yt-fields">
+                  <Words row={row} busy={active} onEdit={(patch) => edit(video.file, patch)} />
+                  {gotTo(video.file)}
+                </div>
               </div>
-              <div className="yt-fields">
-                {many && (
-                  <label className="switch yt-pick">
-                    <input
-                      type="checkbox"
-                      checked={row.picked}
-                      disabled={active}
-                      onChange={(e) => edit(video.file, { picked: e.target.checked })}
-                    />
-                    <span>{row.picked ? "Sending this one" : "Skipping this one"}</span>
-                    {video.language && <i className="yt-lang">{video.language}</i>}
-                  </label>
-                )}
-
-                <label className="field" style={{ marginTop: 0 }}>
-                  <span className="yt-label">First line</span>
-                  <input
-                    type="text"
-                    value={row.title}
-                    maxLength={TITLE_MAX}
-                    disabled={active}
-                    onChange={(e) => edit(video.file, { title: e.target.value })}
-                  />
-                </label>
-
-                <label className="field">
-                  <span className="yt-label">The rest of the caption</span>
-                  <textarea
-                    ref={grow}
-                    className="yt-text"
-                    value={row.description}
-                    maxLength={DESCRIPTION_MAX}
-                    disabled={active}
-                    onChange={(e) => {
-                      grow(e.target);
-                      edit(video.file, { description: e.target.value });
-                    }}
-                  />
-                </label>
-
-                {/* Where this one got to, once a run is on. */}
-                {(mine.length > 0 || !!pagePosts[video.file]?.length) && (
-                  <div className="soc-states">
-                    {pagePosts[video.file]?.map((post) => <PageMark key={post.page} post={post} upTo={upTo} />)}
-                    {mine.map((target) => (
-                      <Mark key={target.platform} target={target} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* ── when ──────────────────────────────────────────────────────── */}
       <div className="yt-foot">
@@ -753,5 +735,38 @@ function Mark({ target }: { target: Target }) {
         </a>
       )}
     </span>
+  );
+}
+
+/** The words one video is posted with. */
+function Words({ row, busy, onEdit }: { row: Row; busy: boolean; onEdit: (patch: Partial<Row>) => void }) {
+  return (
+    <>
+      <label className="field" style={{ marginTop: 0 }}>
+        <span className="yt-label">First line</span>
+        <input
+          type="text"
+          value={row.title}
+          maxLength={TITLE_MAX}
+          disabled={busy}
+          onChange={(e) => onEdit({ title: e.target.value })}
+        />
+      </label>
+
+      <label className="field">
+        <span className="yt-label">The rest of the caption</span>
+        <textarea
+          ref={grow}
+          className="yt-text"
+          value={row.description}
+          maxLength={DESCRIPTION_MAX}
+          disabled={busy}
+          onChange={(e) => {
+            grow(e.target);
+            onEdit({ description: e.target.value });
+          }}
+        />
+      </label>
+    </>
   );
 }
