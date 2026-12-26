@@ -126,8 +126,8 @@ export function CreateCastDialog({
                   <b>{picture ? "Use another picture" : "Draw from a picture"}</b>
                   <small>
                     {picture
-                      ? `AI draws this one as a ${kind.style === "cutout" ? "2D" : "cartoon"} character, with the same hair, clothes and colours`
-                      : `Choose or paste a photo or drawing, and AI makes it a ${kind.style === "cutout" ? "2D" : "cartoon"} character`}
+                      ? `AI draws this one as a ${kind.style === "cutout" ? "2D" : kind.style === "toon3d" ? "3D" : "cartoon"} character, with the same hair, clothes and colours`
+                      : `Choose or paste a photo or drawing, and AI makes it a ${kind.style === "cutout" ? "2D" : kind.style === "toon3d" ? "3D" : "cartoon"} character`}
                   </small>
                 </span>
               </button>

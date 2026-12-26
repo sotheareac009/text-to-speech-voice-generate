@@ -17,7 +17,7 @@ import {
   type UnfinishedCartoon,
 } from "./shortsApi.ts";
 
-export type UseKind = "shorts" | "batch" | "cartoon" | "cutout" | "explain3d";
+export type UseKind = "shorts" | "batch" | "cartoon" | "toon3d" | "cutout" | "explain3d";
 
 export interface Used {
   id: string;
@@ -57,6 +57,7 @@ export function sorted(
   toon: { made: CartoonItem[]; unfinished: UnfinishedCartoon[] },
   flat: { made: CartoonItem[]; unfinished: UnfinishedCartoon[] },
   lessons: { made: CartoonItem[]; unfinished: UnfinishedCartoon[] } = { made: [], unfinished: [] },
+  round: { made: CartoonItem[]; unfinished: UnfinishedCartoon[] } = { made: [], unfinished: [] },
 ): Used[] {
   return [
     ...shorts.map((one) => ({
@@ -67,23 +68,26 @@ export function sorted(
       spent: one.spent,
     })),
     ...films("cartoon", toon.made, toon.unfinished),
+    ...films("toon3d", round.made, round.unfinished),
     ...films("cutout", flat.made, flat.unfinished),
     ...films("explain3d", lessons.made, lessons.unfinished),
   ].sort((a, b) => b.at - a.at);
 }
 
 export async function getTokenUse(): Promise<Used[]> {
-  const [shorts, toon, flat, lessons, toonLeft, flatLeft, lessonsLeft] = await Promise.all([
+  const [shorts, toon, flat, lessons, round, toonLeft, flatLeft, lessonsLeft, roundLeft] = await Promise.all([
     getShorts(),
     getAllCartoons("toon"),
     getAllCartoons("cutout"),
     getAllCartoons("explain3d"),
+    getAllCartoons("toon3d"),
     getUnfinishedCartoons("toon"),
     getUnfinishedCartoons("cutout"),
     getUnfinishedCartoons("explain3d"),
+    getUnfinishedCartoons("toon3d"),
   ]);
   return sorted(shorts, { made: toon, unfinished: toonLeft.items }, { made: flat, unfinished: flatLeft.items }, {
     made: lessons,
     unfinished: lessonsLeft.items,
-  });
+  }, { made: round, unfinished: roundLeft.items });
 }

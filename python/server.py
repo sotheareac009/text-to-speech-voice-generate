@@ -364,6 +364,12 @@ def health() -> JSONResponse:
     )
 
 
+@app.get("/voices")
+def list_saved_voices(q: str = "", page: int = 0, size: int = 10) -> JSONResponse:
+    """The person's own clones, a page at a time. `/tuner` still has every voice, for the pickers."""
+    return JSONResponse(saved_voices.page(DATA_DIR, q, page, size))
+
+
 @app.post("/voices")
 async def register_voice(
     sample: UploadFile = File(...),

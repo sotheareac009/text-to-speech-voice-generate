@@ -324,7 +324,16 @@ export function VoiceDialog({ onClone, mine }: VoiceDialogProps) {
         <div className="vd-foot">
           <p className="hint muted mono vd-say" title={lists.instruction(value) || undefined}>{lists.instruction(value)}</p>
           {onClone ? (
-            <button type="button" className="btn ghost tiny" title="Clone a new voice from a sample" onClick={onClone}>
+            <button
+              type="button"
+              className="btn ghost tiny"
+              title="Clone a new voice from a sample"
+              // Closed first: it covers the page this goes to.
+              onClick={() => {
+                closeVoiceDialog();
+                onClone();
+              }}
+            >
               + Clone a voice
             </button>
           ) : null}

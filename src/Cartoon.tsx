@@ -44,6 +44,9 @@ import { PlaysDialog } from "./PlaysDialog";
 import { CreateCastDialog } from "./CreateCastDialog";
 import { CastFull } from "./CastFull";
 import { CostDetail, CostGauge, CostToggle, inTokens, VOICE_FREE } from "./Cost";
+import { ScriptFormat } from "./ScriptFormat";
+import { speakersOf } from "./speakerFormat.ts";
+import { ScriptTypes } from "./ScriptTypes";
 import { NO_PROMO, PromoBox, promoToSend, type KeptPromo } from "./PromoBox";
 import { Pager } from "./Pager";
 import { PAGE_ROWS, useEnginePages } from "./usePaged";
@@ -83,6 +86,8 @@ import {
   getIdeasMade,
   type Idea,
   checkPromo,
+  checkScriptTypes,
+  type ScriptType,
   startCartoon,
   startCartoonBatch,
   previewCharacter,
@@ -385,6 +390,8 @@ interface Draft {
   own?: OwnFormula;
   /** What the script calls the page's main character. */
   lead?: string;
+  /** What type of script it was written as. */
+  types?: ScriptType[];
   /** The idea from AI it started as. */
   from?: string;
   /** Wanted again, though there is a film of it. */
@@ -504,6 +511,7 @@ function Films() {
   const kind = useKind();
   const flat = kind.style === "cutout";
   const lesson = kind.style === "explain3d";
+  const round = kind.style === "toon3d";
   const [look, setLook] = useKept<LessonLook>("look", "toon");
   const looks = LOOKS.find((one) => one.key === look) ?? LOOKS[0];
   /** How a script was told, from what was kept about it. An explainer is only ever told one way. */
@@ -516,6 +524,8 @@ function Films() {
   const { voice, read, energy, master, pace } = useVoiceSettings();
 
   const [idea, setIdea] = useKept("idea", "");
+  /** Whether the script format is open over the formulas, so that Escape closes only it. */
+  const [readingFormat, setReadingFormat] = useState(false);
   /** One film from one idea, or a list of ideas and a film for each. */
   const [several, setSeveral] = useKept("several", false);
   const [drafts, setDrafts] = useKept<Draft[]>("drafts", firstDrafts(kind));
@@ -579,6 +589,9 @@ function Films() {
   const [script, setScript] = useKept("script", "");
   /** A product or a service told about inside the story. Only the Test formula has it. */
   const [promo, setPromo] = useKept<KeptPromo>("promo", NO_PROMO);
+  /** What type of script to write, and what the one on the page was written as. */
+  const [types, setTypes] = useKept<ScriptType[]>("scriptTypes", []);
+  const [scriptTypes, setScriptTypes] = useKept<ScriptType[]>("scriptWroteAs", []);
   /** What that script calls the page's main character. */
   const [scriptLead, setScriptLead] = useKept("scriptLead", "");
   /** The idea from AI that is in the box, to mark it once it is a film. */
@@ -785,7 +798,7 @@ function Films() {
   const toPublish = (wholeList && list.length > 1 ? list : made ? [made] : [])
     .flatMap((film) =>
       [film, ...(film.also ?? [])].map((one) => ({
-        ...cartoonForYoutube(one, lesson ? "" : DEFAULT_CHARACTER, flat ? "2D Animation" : lesson ? "3D Explainer" : undefined),
+        ...cartoonForYoutube(one, lesson ? "" : DEFAULT_CHARACTER, flat ? "2D Animation" : lesson ? "3D Explainer" : round ? "3D Cartoon" : undefined),
         film: film.id,
       })),
     );
@@ -897,7 +910,10 @@ function Films() {
     };
   };
   /** The formula a script or a film is asked for with. */
-  const asked = (one: Told) => (lesson ? { look, formula: "skill" as const } : { ...toldWith(one), ...leadFor(one), ...(one.key === "test" && { promo: promoToSend(promo) }) });
+  const asked = (one: Told) => ({
+    ...(lesson ? { look, formula: "skill" as const } : { ...toldWith(one), ...leadFor(one), promo: promoToSend(promo) }),
+    ...(types.length ? { scriptTypes: types } : {}),
+  });
   /** Who it is about. By its formula, which for a script written before may not be the chosen one. */
   const leadFor = (one: Told) => ({
     character: (one.key === "character" ? character.trim() : leadNamed) || undefined,
@@ -917,13 +933,14 @@ function Films() {
       } as RoleVoices,
     };
   };
-  /** What a promotion adds to a film told this way. */
-  const extraIn = (one: Told) => (!lesson && one.key === "test" ? (promoToSend(promo)?.seconds ?? 0) : 0);
+  /** What a promotion adds to a film. */
+  const extra = lesson ? 0 : (promoToSend(promo)?.seconds ?? 0);
   /** The film the button would make now. A list has one length for all of them. */
-  const filmSeconds = seconds + extraIn(!several && script.trim() ? formulaFor(scriptTold, scriptOwn) : told);
+  const filmSeconds = seconds + extra;
   /** An engine from before own formulas would quietly use another one, at the cost of a film. */
-  const ready = async (all: Told[]) => {
-    if (all.some((one) => one.key === "test") && promoToSend(promo)) await checkPromo();
+  const ready = async (all: Told[], writes: boolean) => {
+    if (extra) await checkPromo();
+    if (writes && types.length) await checkScriptTypes(types);
     if (!all.some((one) => one.own)) return;
     setOwns(await getFormulas());
   };
@@ -1180,38 +1197,31 @@ function Films() {
     }
   }
 
-  /** How to say who is talking, under a script where people do. */
-  const talkNote = (was: Told, script: string, lead = pageCalled) => {
-    if (lesson) return null;
-    if (was.key === "character" && Object.keys(picked).length && withoutNames(script) === script)
-      return (
-        <p className="hint muted">
-          The people you picked a voice for speak in it. The app finds who is speaking from a name and <b>ថា</b>, like{" "}
-          <code>{ROLES[1].label}សួរថា</code>, to the end of that paragraph. In other languages, put what they say in
-          quotation marks. If you picked the voices after this script was written, write it again.
-        </p>
-      );
-    if (!talks(was)) return null;
-    // How many voices is what the formula says now, whenever the script was written.
-    if (was.own && was.own.id === told.own?.id ? told.own.narrated : was.own?.narrated)
-      return <p className="hint muted">One storyteller reads all of this aloud, exactly as it is written.</p>;
-    if (was.own && withoutNames(script) === script)
-      return (
-        <p className="hint muted">
-          Each person's words are read in their own voice. The app finds who is speaking from a name and <b>ថា</b>, like{" "}
-          <code>{nameFor(leadOf(was.own, lead))}ឆ្លើយថា</code>, to the end of that paragraph. In other languages, put what they say
-          in quotation marks. Start a new paragraph for the narrator.
-        </p>
-      );
-    const names = partsOf(was.own).map((one) => (one.key === "main" ? nameFor(leadOf(was.own, lead)) : one.label));
-    const example = names[1] ?? names[0];
+  /** Whether one storyteller reads it all: what the formula says now, whenever the script was written. */
+  const toldByOne = (was: Told) => !!(was.own && was.own.id === told.own?.id ? told.own.narrated : was.own?.narrated);
+  const talkNote = (was: Told) =>
+    !lesson && toldByOne(was) ? <p className="hint muted">One storyteller reads all of this aloud, exactly as it is written.</p> : null;
+
+  /** The icon that opens how to write who is speaking, where people have voices of their own. */
+  const formatFor = (was: Told, lead = pageCalled) => {
+    const only = was.key === "character" ? Object.keys(picked) : undefined;
+    if (lesson || toldByOne(was) || !(talks(was) || only?.length)) return null;
+    const khmer = spokenIn === "Khmer";
+    return <ScriptFormat names={speakersOf(leadOf(was.own, lead), khmer, was.own, only)} khmer={khmer} tagsOnly={was.key === "test"} />;
+  };
+
+  /** The same icon on a formula's own row, there for every formula whose people can have their own voices. */
+  const formatOnRow = (one: Told) => {
+    if (lesson || one.key === "skill" || one.own?.narrated) return null;
+    const some = Object.keys(picked);
+    const nobody = one.key === "character" && !some.length;
+    const khmer = spokenIn === "Khmer";
     return (
-      <p className="hint muted">
-        A line that starts with a name in brackets, like <code>[{example}]</code>, is said by that person. The
-        names are {names.map((one) => `[${one}]`).join(", ")}. Any other line is the narrator's. Add how they say it after a comma, like{" "}
-        <code>[{example}, surprised]</code>: plain, calm, teasing, surprised, worried or annoyed.
-        End a line with <code>—</code> and the next person cuts in. Start one with <code>…</code> for a silence before it.
-      </p>
+      <ScriptFormat
+        className="take-drop told-format" onOpen={setReadingFormat} khmer={khmer} tagsOnly={one.key === "test"}
+        names={speakersOf(leadOf(one.own, pageCalled), khmer, one.own, one.key === "character" && !nobody ? some : undefined)}
+        first={nobody ? "open Character and pick a voice for each person who should speak. Until then, only the narrator speaks." : undefined}
+      />
     );
   };
 
@@ -1236,13 +1246,13 @@ function Films() {
     ) : null;
   };
 
-  /** Shown for a script that has it, and while the next one would. */
-  const promoBox = (was: Told, text: string) =>
-    !lesson && (was.key === "test" || told.key === "test") ? (
+  /** Under the script with every formula. An explainer has no story to put it in. */
+  const promoBox = (text: string) =>
+    !lesson ? (
       <PromoBox
         value={promo}
         onChange={setPromo}
-        script={was.key === "test" ? text : ""}
+        script={text}
         several={several}
         seconds={seconds}
         disabled={writing || running}
@@ -1251,6 +1261,7 @@ function Films() {
 
   /** Ideas for whichever formula is chosen, asked for as its script would be. */
   async function find(ask: IdeasWanted) {
+    if (types.length) await checkScriptTypes(types);
     return findIdeas({
       ...ask,
       // Typed by hand counts as had, and so does a film that was deleted since.
@@ -1312,7 +1323,8 @@ function Films() {
     const hold = pen.start(work);
     try {
       const told = await latest();
-      if (told.key === "test" && promoToSend(promo)) await checkPromo();
+      if (extra) await checkPromo();
+      if (types.length) await checkScriptTypes(types);
       const got = await writeCartoonScript({
         style,
         idea: from.trim(),
@@ -1325,6 +1337,7 @@ function Films() {
       setScriptTold(told.key);
       setScriptOwn(told.own ?? null);
       setScriptLead(pageCalled);
+      setScriptTypes(types);
       work.done(got.title);
     } catch (e) {
       if (e instanceof Stopped) return work.drop();
@@ -1356,7 +1369,8 @@ function Films() {
     const hold = pen.start(work);
     try {
       const told = await latest();
-      if (told.key === "test" && promoToSend(promo)) await checkPromo();
+      if (extra) await checkPromo();
+      if (types.length) await checkScriptTypes(types);
       for (const [nth, { draft, at }] of rows.entries()) {
         setWriteAt(nth + 1);
         const got = await writeCartoonScript({
@@ -1366,7 +1380,7 @@ function Films() {
           language: spokenIn,
           ...asked(told),
         }, hold);
-        next[at] = { ...next[at], title: got.title, script: got.script, formula: told.key, own: told.own, lead: pageCalled };
+        next[at] = { ...next[at], title: got.title, script: got.script, formula: told.key, own: told.own, lead: pageCalled, types };
         setDrafts([...next]);
       }
       setTab(rows[0].at);
@@ -1674,7 +1688,9 @@ function Films() {
           title: title.trim() || undefined,
         });
 
-    ready(each)
+    // The film writes its own, and gives it back to the page when it is done.
+    if (!rows && !script.trim()) setScriptTypes(types);
+    ready(each, rows ? rows.some((one) => !one.script.trim()) : !script.trim())
       .then(start)
       .then(({ jobId }) => watch(jobId))
       .catch((e: Error) => {
@@ -2100,7 +2116,7 @@ function Films() {
             value={told.label}
             detail={told.short}
             note="How the script is written. Choose one, or create your own, before you write it."
-            hold={!!forming || !!dropping}
+            hold={!!forming || !!dropping || readingFormat}
           >
             {/* All on show: a few choices need no list, and a list would not fit in a dialog this short. */}
             <div className="told-list" role="radiogroup" aria-label="Story formula">
@@ -2123,6 +2139,7 @@ function Films() {
                     </span>
                     {on && <em className="pick-tick">✓</em>}
                   </button>
+                  {formatOnRow(one)}
                   {one.own && (
                     <button
                       type="button"
@@ -2470,6 +2487,11 @@ function Films() {
                     The film is planned once, in {spokenIn}, and drawn again for each of the others, to its own
                     voice and with the words in the picture translated. That adds a few minutes each.
                   </>
+                ) : round ? (
+                  <>
+                    The film is built once, in {spokenIn}, and drawn again for each of the others, so that the lips
+                    fit the new voice and the words in the picture are translated. That adds a few minutes each.
+                  </>
                 ) : (
                   <>
                     The {kind.one} is drawn once, in {spokenIn}, and the
@@ -2490,6 +2512,11 @@ function Films() {
                 <>
                   Twenty to forty-five seconds suits one clear explanation. A longer one gets more steps, not slower ones.{" "}
                   {lengthSaid(seconds)} takes {howLong(seconds)} to make.
+                </>
+              ) : round ? (
+                <>
+                  Twenty to forty-five seconds suits one funny story with a twist. A longer one gets more beats, not slower
+                  ones. {lengthSaid(seconds)} takes {howLong(seconds)} to make.
                 </>
               ) : (
                 <>
@@ -2574,6 +2601,12 @@ function Films() {
         }
         fold
       >
+        <ScriptTypes
+          value={types}
+          onChange={setTypes}
+          wrote={several ? (openDraft?.script.trim() ? openDraft.types ?? [] : undefined) : script.trim() ? scriptTypes : undefined}
+          disabled={writing || running}
+        />
         {several ? (
           <>
             {/*
@@ -2611,6 +2644,7 @@ function Films() {
                   {written} of {ideaList.length} written — read them, change what you like, then make them
                 </span>
               )}
+              {openDraft?.script.trim() ? formatFor(formulaFor(openDraft.formula, openDraft.own), openDraft.lead || undefined) : formatFor(told)}
             </div>
 
             {written > 0 ? (
@@ -2669,14 +2703,14 @@ function Films() {
                 <p className="hint muted">
                   {openDraft?.script.trim() ? (
                     <>
-                      {sizeOf(openDraft.script, seconds + extraIn(formulaFor(openDraft.formula, openDraft.own)))}. Edit freely — but a sentence that cannot be
+                      {sizeOf(openDraft.script, seconds + extra)}. Edit freely — but a sentence that cannot be
                       shown is a shot with nothing in it.
                     </>
                   ) : (
                     <>This one has no script yet; it will write its own when its turn comes.</>
                   )}
                 </p>
-                {talkNote(openDraft?.script.trim() ? formulaFor(openDraft.formula, openDraft.own) : told, openDraft?.script ?? "", openDraft?.lead)}
+                {talkNote(openDraft?.script.trim() ? formulaFor(openDraft.formula, openDraft.own) : told)}
                 {toldNote(formulaFor(openDraft?.formula, openDraft?.own), openDraft?.script, openDraft?.lead)}
               </>
             ) : (
@@ -2687,10 +2721,7 @@ function Films() {
                 drawing is paid for.
               </p>
             )}
-            {promoBox(
-              openDraft?.script.trim() ? formulaFor(openDraft.formula, openDraft.own) : told,
-              openDraft?.script ?? "",
-            )}
+            {promoBox(openDraft?.script ?? "")}
           </>
         ) : (
           <>
@@ -2701,9 +2732,10 @@ function Films() {
           {writing && <WritingButtons writing={pen} />}
           {script.trim() && (
             <span className="hint muted" style={{ margin: 0 }}>
-              {sizeOf(script, seconds + extraIn(formulaFor(scriptTold, scriptOwn)))}
+              {sizeOf(script, seconds + extra)}
             </span>
           )}
+          {script.trim() ? formatFor(formulaFor(scriptTold, scriptOwn), scriptLead || undefined) : formatFor(told)}
         </div>
 
         {script && (
@@ -2729,11 +2761,11 @@ function Films() {
             <p className="hint muted">
               Edit freely — but a sentence that cannot be shown is a shot with nothing in it.
             </p>
-            {talkNote(formulaFor(scriptTold, scriptOwn), script, scriptLead || undefined)}
+            {talkNote(formulaFor(scriptTold, scriptOwn))}
             {toldNote(formulaFor(scriptTold, scriptOwn), script, scriptLead)}
           </>
         )}
-        {promoBox(script.trim() ? formulaFor(scriptTold, scriptOwn) : told, script)}
+        {promoBox(script)}
           </>
         )}
       </Block>
@@ -2838,9 +2870,9 @@ function Films() {
               scenes; drawing is quick and uses no Claude tokens. You can leave this page while it works. If it is
               paused or cut off, it carries on from where it stopped.
             </>
-          ) : lesson ? (
+          ) : lesson || round ? (
             <>
-              {lengthSaid(filmSeconds)} takes {howLong(filmSeconds)}. Most of that is Claude planning it, building the parts and checking
+              {lengthSaid(filmSeconds)} takes {howLong(filmSeconds)}. Most of that is Claude planning it, building {round ? "the places" : "the parts"} and checking
               its own pictures; drawing the video takes a minute or two. You can leave this page while it works. If it is paused
               or cut off, press Resume and it carries on from where it stopped.
             </>
@@ -2858,7 +2890,7 @@ function Films() {
             <>
               {" "}
               {langs.length > 2 ? `The ${langs.length - 1} other languages come after it and take` : "The other language comes after it and takes"}{" "}
-              {flat ? "a few minutes each." : "minutes, because they re-use the frames."}
+              {flat || round ? "a few minutes each." : "minutes, because they re-use the frames."}
             </>
           )}
           {picture.key === "both" && <> The 16:9 version comes last. It takes minutes and uses no tokens.</>}
@@ -2871,7 +2903,7 @@ function Films() {
         {several && ideaList.length > 1 && (
           <p className="hint muted">
             <strong>{howLongAll(filmSeconds, ideaList.length)} for the list</strong>, one film after another
-            {flat || lesson ? ". A long list can use up the usage window and stop part way. That is" : " — more than a usage window holds, so it will almost certainly be stopped part way. That is"}{" "}
+            {flat || lesson || round ? ". A long list can use up the usage window and stop part way. That is" : " — more than a usage window holds, so it will almost certainly be stopped part way. That is"}{" "}
             expected and nothing is lost by it: each film that finished is saved, the one being drawn
             keeps its frames, and the ideas not yet started stay a list.{" "}
             {auto

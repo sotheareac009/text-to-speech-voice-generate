@@ -6,11 +6,11 @@ This project is the **app and the voice engine**. The videos are made by a secon
 
 | Page | What it does | Needs shorts-studio |
 |---|---|---|
-| Studio | Turns text into speech | No |
+| Voice Studio | Turns text into speech | No |
 | Voices | Clones a voice from a short sample | No |
 | Shorts, Batch | One video, or many, from ideas | Yes |
 | Cartoon | An animated cartoon with voice, music and effects | Yes |
-| Explainer | A teaching video | Yes |
+| Explainer (hidden from the menu) | A teaching video | Yes |
 | Pictures | Makes images | Yes |
 
 ```
@@ -23,7 +23,7 @@ Throughline app ──► voice engine   (port 8008, this project)
 - A Mac with Apple Silicon, macOS 12 or later. 24 GB of memory is comfortable; 16 GB works but is slower.
 - About 10 GB of free disk space for the voice engine and its model, and more for videos.
 - [Homebrew](https://brew.sh)
-- For everything except Studio and Voices: your own Claude plan that includes Claude Code.
+- For everything except Voice Studio and Voices: your own Claude plan that includes Claude Code.
 
 ## Install
 
@@ -67,7 +67,7 @@ Uploading needs your own Google client:
 
 To build an app that already has them, copy `.env.example` to `.env` and fill it in instead. Keys saved in Settings are used first. Never commit or share `.env`.
 
-Settings also keeps the keys of a Facebook app, and lists the Facebook Pages of each account you connect. On Shorts, Batch, Cartoon, 2D animation and 3D explainer you then pick the Pages to post to.
+Settings also keeps the keys of a Facebook app, and lists the Facebook Pages of each account you connect. On Shorts, Batch, Cartoon, 3D cartoon, 2D animation and 3D explainer you then pick the Pages to post to.
 
 ## Build an installer
 

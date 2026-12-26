@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import unicodedata
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -160,3 +161,35 @@ def remove(data_dir: Path | str, voice_id: str, delete_audio: bool = True) -> bo
 
 def catalog(data_dir: Path | str) -> list[dict]:
     return [v.as_catalog_entry() for v in load(data_dir)]
+
+
+#: More than any page shows; a guard against `?size=1e9`, not a setting.
+MOST = 100
+
+
+def _plain(text: str) -> str:
+    """For comparing: no case, and none of the invisible breaks Khmer is typed with."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(c for c in text if c not in "\u200b\u200c\u200d\ufeff")
+
+
+def page(data_dir: Path | str, q: str = "", number: int = 0, size: int = 10) -> dict:
+    """One page of the saved voices, newest first, from those named like `q`.
+
+    Every word has to be in the name, in any order. Asked past the end it gives
+    the last page, so deleting the last voice on a page steps back by itself.
+    """
+    every = load(data_dir)
+    words = _plain(q[:200]).split()
+    found = [v for v in every if all(word in _plain(v.name) for word in words)]
+    size = min(MOST, max(1, size))
+    pages = max(1, -(-len(found) // size))
+    number = min(max(0, number), pages - 1)
+    return {
+        "items": [v.as_catalog_entry() for v in found[number * size:(number + 1) * size]],
+        "page": number,
+        "pages": pages,
+        "total": len(found),
+        # Without the search, to tell "none like that" from "none yet".
+        "all": len(every),
+    }

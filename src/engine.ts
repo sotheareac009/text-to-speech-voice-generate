@@ -265,6 +265,26 @@ export async function voiceDemo(voice: string): Promise<Blob> {
   throw new Error(res.status === 404 && /^not found$/i.test(why.trim()) ? "Close Throughline and open it again to hear voices." : why);
 }
 
+/** One page of the saved clones, and how many there are without the search. */
+export interface SavedVoicesPage {
+  items: BuiltinVoice[];
+  page: number;
+  pages: number;
+  total: number;
+  all: number;
+}
+
+/** The saved clones named like `q`, newest first, found and cut into pages by the engine. */
+export async function savedVoices(page: number, q: string, size: number): Promise<SavedVoicesPage> {
+  const res = await fetch(`${BASE}/voices?${new URLSearchParams({ q, page: String(page), size: String(size) })}`).catch(() => {
+    throw new Error("The voice engine is not running.");
+  });
+  // An engine from before pages only takes new voices at this address.
+  if (res.status === 405) throw new Error("Close Throughline and open it again to see your voices here.");
+  if (!res.ok) throw new Error(await errorText(res));
+  return (await res.json()) as SavedVoicesPage;
+}
+
 /** Rename one of the saved clones. */
 export async function renameVoice(voiceId: string, name: string): Promise<void> {
   const form = new FormData();

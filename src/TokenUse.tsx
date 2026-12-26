@@ -2,7 +2,7 @@
  * Every token the app has used, behind the Claude session card.
  *
  * The card says how much of the plan is gone; this says what this app spent
- * it on: Shorts, Batch, Cartoon, 2D animation and 3D explainer, and each video in them.
+ * it on: Shorts, Batch, Cartoon, 3D cartoon, 2D animation and 3D explainer, and each video in them.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -15,6 +15,7 @@ const KINDS: { key: UseKind; name: string }[] = [
   { key: "shorts", name: "Shorts" },
   { key: "batch", name: "Batch" },
   { key: "cartoon", name: "Cartoon" },
+  { key: "toon3d", name: "3D cartoon" },
   { key: "cutout", name: "2D animation" },
   { key: "explain3d", name: "3D explainer" },
 ];

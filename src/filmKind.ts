@@ -67,6 +67,18 @@ export const LESSON: FilmKind = {
   picture: (id) => castImage(id),
 };
 
+/** A cartoon's story, acted by people in the round. Drawn on the graphics chip, like an explainer. */
+export const ROUND: FilmKind = {
+  style: "toon3d",
+  page: "toon3d",
+  one: "3D cartoon",
+  many: "3D cartoons",
+  Many: "3D cartoons",
+  lengths: TOON.lengths,
+  minutes: (seconds) => 18 + seconds / 5,
+  picture: (id) => castImage(id, "toon3d"),
+};
+
 export const KindContext = createContext<FilmKind>(TOON);
 export const useKind = () => useContext(KindContext);
 

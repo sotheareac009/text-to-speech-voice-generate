@@ -122,6 +122,7 @@
 [data-page="shorts"] { --fill: #c42a86; --tint: #f58bc6; --wash: #ff4fb0; }
 [data-page="batch"] { --fill: #0b7780; --tint: #5cc9d2; --wash: #00c2d1; }
 [data-page="cartoon"] { --fill: #c94a0a; --tint: #ff9f70; --wash: #ff7a2e; }
+[data-page="toon3d"] { --fill: #0a6b9e; --tint: #6cc3f5; --wash: #18a4f0; }
 [data-page="cutout"] { --fill: #4a7a0c; --tint: #a9d568; --wash: #7fc61e; }
 [data-page="explainer"] { --fill: #0c6cc6; --tint: #74b8ff; --wash: #2b98ff; }
 [data-page="images"] { --fill: #7e3fe0; --tint: #bd9bff; --wash: #9a5cff; }
@@ -1188,6 +1189,10 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 
 .saved-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 .saved-row input { flex: 1 1 auto; min-width: 0; }
+.saved-row + .cast-pages { justify-content: center; margin-top: 14px; }
+.saved-find { display: flex; gap: 12px; align-items: center; }
+.saved-find input { flex: 1 1 auto; min-width: 0; }
+.saved-find .hint { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* ===========================================================================
    Alerts
@@ -2767,9 +2772,14 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .told-row { position: relative; display: grid; }
 .told-row > .pick-row, .told-sure { grid-area: 1 / 1; min-width: 0; }
 .told-row.editable > .pick-row { padding-right: 108px; }
-.told-list .told-edit, .told-list .told-drop { position: absolute; right: 68px; top: 50%; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; transform: translateY(-50%); border-radius: 50%; }
-.told-list .told-edit:hover { color: var(--accent-text); background: var(--accent-soft); }
+.told-list .told-edit, .told-list .told-drop, .told-list .told-format { position: absolute; right: 68px; top: 50%; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; transform: translateY(-50%); border-radius: 50%; }
+.told-list .told-edit:hover, .told-list .told-format:hover { color: var(--accent-text); background: var(--accent-soft); }
 .told-list .told-drop { right: 38px; }
+/* How to write its script, on a formula whose people speak. Beside the tick, or beside its pencil and bin. */
+.told-list .told-format { right: 38px; }
+.told-row.editable > .told-format { right: 98px; }
+.told-row:has(> .told-format) > .pick-row { padding-right: 74px; }
+.told-row.editable:has(> .told-format) > .pick-row { padding-right: 138px; }
 .told-drop svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .told-sure { position: relative; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 10px 14px; border: 1px solid var(--bad); border-radius: var(--r-md); background: var(--surface); }
 .told-sure > span { flex: 1; min-width: 0; display: grid; gap: 2px; }
@@ -2842,6 +2852,29 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.12); }
 .idea-past { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--fg-soft); cursor: pointer; }
 .idea-past:hover { color: var(--accent-text); border-color: var(--accent-line); }
 .idea-past svg { width: 17px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* How to write who is speaking, behind the icon beside the script. */
+.format h4 { margin: 18px 0 4px; font-size: 0.88rem; font-weight: 620; }
+.format p, .format ul { margin: 6px 0 0; font-size: 0.82rem; line-height: 1.7; color: var(--fg-soft); }
+.format ul { padding-left: 18px; }
+.format b { font-weight: 600; color: var(--fg); }
+.format .format-first { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--accent-line); border-radius: var(--r-md); background: var(--accent-soft); color: var(--fg); }
+.format section { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r-md); }
+.format section h4 { margin: 0; font-size: 0.94rem; }
+.format h5 { margin: 14px 0 0; font-size: 0.82rem; font-weight: 620; }
+.format ol { display: grid; gap: 8px; margin: 8px 0 0; padding-left: 20px; font-size: 0.86rem; line-height: 1.7; }
+.format ol .format-names { margin-top: 6px; }
+.format details { margin: 12px 0 4px; }
+.format summary { padding: 6px 2px; font-size: 0.84rem; font-weight: 550; color: var(--muted); cursor: pointer; }
+.format summary:hover { color: var(--fg); }
+.format .format-lines { justify-self: stretch; display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.format-lines li { display: grid; padding-left: 10px; border-left: 3px solid var(--border); font-size: 0.88rem; line-height: 1.8; color: var(--fg); }
+.format-lines li.speaks { border-left-color: var(--accent); }
+.format-lines b { color: var(--accent-text); }
+.format-lines small { font-size: 0.74rem; color: var(--muted); }
+.format-names { display: flex; flex-wrap: wrap; gap: 6px; }
+.format-names code { padding: 2px 10px; border: 1px solid var(--accent-line); border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent-text); font: inherit; font-weight: 550; }
+.format-example { display: grid; justify-items: end; gap: 6px; margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.format-example pre { justify-self: stretch; margin: 0; font: inherit; font-size: 0.86rem; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
 .vd-box.asked-box { width: min(600px, 100%); }
 .vd-box.revoice-box { width: min(520px, 100%); }
 .revoice-box .vd-head p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3786,6 +3819,11 @@ button.soc-shot { padding: 0; border: 0; background: none; font: inherit; font-w
 @media (max-width: 620px) { .look-picks { grid-template-columns: minmax(0, 1fr); } }
 
 /* A product promoted in the story: its words, then the banner that stands in the scene. */
+.script-types { margin-bottom: 16px; }
+.script-types > .idea-fold { width: 100%; }
+.script-types > .idea-fold > small { margin-left: 4px; }
+.script-types > .own-moods { margin-top: 8px; }
+.script-types > .hint { margin: 8px 0 0; }
 .promo { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .promo-in { margin-top: 12px; }
 .promo-words > .field:first-child { margin-top: 0; }

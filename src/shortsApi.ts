@@ -1041,8 +1041,10 @@ export interface ClaudeUsage {
   at: number;
 }
 
-/** How a film is drawn: the Cartoon page's painted world, or flat 2D people. */
-export type FilmStyle = "toon" | "cutout" | "explain3d";
+/** How a film is drawn: the Cartoon page's painted world, flat 2D people, a 3D explainer, or a story acted in 3D. */
+export type FilmStyle = "toon" | "cutout" | "explain3d" | "toon3d";
+/** Whether what came back is not this style at all: an engine from before a kind of film sends the cartoons instead. */
+const tooOld = (style: FilmStyle, got: { style?: FilmStyle }) => (style === "explain3d" || style === "toon3d") && got.style !== style;
 /** The two looks of a 3D explainer: a bright cartoon, or a dark studio that goes inside things. */
 export type LessonLook = "toon" | "inside";
 
@@ -1076,7 +1078,7 @@ export const getCartoons = (page: number, size: number, open = "", style: FilmSt
       sameList?: CartoonItem[];
     };
     // One from before a kind of film would answer with the cartoons, and make one.
-    if ((style === "cutout" && got.longest < 600) || (style === "explain3d" && got.style !== style))
+    if ((style === "cutout" && got.longest < 600) || tooOld(style, got))
       throw new Error("The shorts engine is an older version. Restart it, then try again.");
     // An older engine sends every film and neither of the two.
     const every = got.pages === undefined ? got.items : undefined;
@@ -1096,7 +1098,7 @@ export const getAllCartoons = (style: FilmStyle): Promise<CartoonItem[]> =>
     if (!r.ok) throw new Error(`The shorts engine answered ${r.status}.`);
     const got = (await r.json()) as { items: CartoonItem[]; longest: number; style?: FilmStyle };
     // One from before a kind of film ignores the style and sends the cartoons.
-    return (style === "cutout" && got.longest < 600) || (style === "explain3d" && got.style !== style) ? [] : got.items;
+    return (style === "cutout" && got.longest < 600) || tooOld(style, got) ? [] : got.items;
   });
 
 /** The script on its own, to read and edit before anything is spoken. */
@@ -1196,6 +1198,21 @@ export async function checkPromo(): Promise<void> {
   if (!(await sendPromo(""))) throw new Error(NO_PROMO_YET);
 }
 
+/** What a script should be, on top of its formula. None is the formula as it is. */
+export type ScriptType =
+  | "deep" | "easy" | "funny" | "science" | "emotional" | "motivation"
+  | "lesson" | "mystery" | "scary" | "exciting" | "surprise";
+
+/** An older engine would leave out a type it does not know without a word, so it is asked first. */
+export async function checkScriptTypes(wanted: ScriptType[]): Promise<void> {
+  const old = "This shorts engine does not know the script type you chose yet. Restart the shorts engine, or choose no type, then try again.";
+  const res = await fetch(`${BASE}/api/cartoon/script-types`);
+  if (res.status === 404) throw new Error(old);
+  if (!res.ok) throw new Error(`The shorts engine answered ${res.status}.`);
+  const { types } = (await res.json()) as { types: string[] };
+  if (wanted.some((one) => !types.includes(one))) throw new Error(old);
+}
+
 export const writeCartoonScript = (body: {
   style?: FilmStyle;
   look?: LessonLook;
@@ -1206,8 +1223,10 @@ export const writeCartoonScript = (body: {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
-  /** Something to promote in the story. Only the `test` formula does. */
+  /** Something to promote in the story, with any formula. */
   promo?: Promo;
+  /** What type of script to write, when one was chosen. */
+  scriptTypes?: ScriptType[];
   /** A voice for each person who talks. Only the `test` formula has any. */
   voices?: RoleVoices;
   /** The channel's standing character. Empty means the engine's default. */
@@ -1239,14 +1258,21 @@ export interface CastEntry {
   created: number;
 }
 
-/** `usual` is the channel's own man, who is always there. */
+/**
+ * `usual` is the channel's own man, who is always there. His address never
+ * changes, so a window left open keeps showing his old picture: raise `v` when
+ * his 3D look is redrawn.
+ */
 export const castImage = (id: string, style: FilmStyle = "toon") =>
-  `${BASE}/api/cast/${encodeURIComponent(id)}/image${style === "toon" ? "" : `?style=${style}`}`;
+  `${BASE}/api/cast/${encodeURIComponent(id)}/image${style === "toon" ? "" : `?style=${style}${style === "toon3d" ? "&v=2" : ""}`}`;
 
 export async function getCast(style: FilmStyle = "toon"): Promise<CastEntry[]> {
   const res = await fetch(`${BASE}/api/cast?style=${style}`);
   if (!res.ok) throw new Error(`The engine answered ${res.status}.`);
-  return ((await res.json()) as { items: CastEntry[] }).items;
+  const got = (await res.json()) as { items: CastEntry[] };
+  // An engine from before 3D cartoons sends the Cartoon page's people, who are not this page's.
+  if (style === "toon3d" && got.items.some((one) => !one.id.startsWith("round-"))) throw new Error("The shorts engine is an older version. Restart it to see the 3D characters.");
+  return got.items;
 }
 
 /** The voices whose name, group or description has these words, found by the engine. */
@@ -1344,8 +1370,10 @@ export const startCartoon = (body: {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
-  /** Something to promote in the story. Only the `test` formula does. */
+  /** Something to promote in the story, with any formula. */
   promo?: Promo;
+  /** What type of script to write, when one was chosen. */
+  scriptTypes?: ScriptType[];
   /** A voice for each person who talks. Only the `test` formula has any. */
   voices?: RoleVoices;
   /**
@@ -1485,7 +1513,7 @@ export const getUnfinishedCartoons = (style: FilmStyle = "toon"): Promise<Unfini
     if (!r.ok) return { auto: false, items: [], batches: [] };
     const got = (await r.json()) as Partial<UnfinishedCartoons> & { style?: FilmStyle };
     // One from before 3D explainers sends the cartoons, which are not this page's to carry on or discard.
-    if (style === "explain3d" && got.style !== style) return { auto: false, items: [], batches: [] };
+    if (tooOld(style, got)) return { auto: false, items: [], batches: [] };
     // An engine from between the two also answers, with only half of this.
     return { auto: got.auto ?? false, items: got.items ?? [], batches: got.batches ?? [] };
   });
@@ -1524,7 +1552,7 @@ export interface CartoonIdea {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
-  /** What is promoted in it. Only the `test` formula does. */
+  /** What is promoted in it. */
   promo?: Promo;
   /** Its people's voices, when they are not the rest of the list's. */
   voices?: RoleVoices;
@@ -1547,8 +1575,10 @@ export const startCartoonBatch = (body: {
   formula?: Formula;
   /** The formula itself, when somebody wrote it. */
   own?: OwnFormula;
-  /** Something to promote in the story. Only the `test` formula does. */
+  /** Something to promote in the story, with any formula. */
   promo?: Promo;
+  /** What type of script to write, when one was chosen. */
+  scriptTypes?: ScriptType[];
   /** A voice for each person who talks. Only the `test` formula has any. */
   voices?: RoleVoices;
   character?: string;

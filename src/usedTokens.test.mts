@@ -23,4 +23,5 @@ assert.deepEqual(kinds([v("aa-1-1", "Khmer", "aa-1"), v("aa-1-2", "English", "aa
 const all = sorted([], { made: [film("a")], unfinished: [left("a", spent), left("b", spent), left("c")] }, { made: [film("d")], unfinished: [] });
 assert.deepEqual(all.map((one) => [one.id, one.kind, !!one.unfinished]), [["a", "cartoon", false], ["b", "cartoon", true], ["d", "cutout", false]]);
 assert.equal(all.reduce((n, one) => n + tokensOf(one.spent), 0), 33);
+assert.deepEqual(sorted([], none, none, none, { made: [film("e")], unfinished: [left("f", spent)] }).map((one) => one.kind), ["toon3d", "toon3d"]);
 console.log("  ok   tokens go to the page that used them, once");

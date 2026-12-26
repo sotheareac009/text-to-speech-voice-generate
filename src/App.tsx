@@ -49,10 +49,11 @@ import Batch from "./Batch";
 import { looksLikeScript, readScript, sceneLabel, spokenScenes } from "./script";
 import Explainer from "./Explainer";
 import Cartoon from "./Cartoon";
-import { FLAT, LESSON } from "./filmKind.ts";
+import { FLAT, LESSON, ROUND } from "./filmKind.ts";
 import { ClaudeUsage } from "./ClaudeUsage";
 import Images from "./Images";
 import { refreshVoices, useTuner } from "./Picker";
+import { SavedVoices } from "./SavedVoices";
 import { atPage, begin } from "./jobs.ts";
 import { Toasts, useJobs } from "./Toasts";
 import { VoiceDialog, openVoiceDialog, useVoiceSettings } from "./VoiceDialog";
@@ -390,7 +391,7 @@ function loadTakes(): Take[] {
  * where files go, which theme — lives in Settings, so the screen you work on
  * holds only the things that change between one take and the next.
  */
-type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "cutout" | "explain3d" | "explainer" | "images" | "settings";
+type Page = "studio" | "voices" | "shorts" | "batch" | "cartoon" | "toon3d" | "cutout" | "explain3d" | "explainer" | "images" | "settings";
 
 const PAGES: {
   key: Page;
@@ -410,8 +411,8 @@ const PAGES: {
 }[] = [
   {
     key: "studio",
-    label: "Studio",
-    title: "Studio",
+    label: "Voice Studio",
+    title: "Voice Studio",
     blurb: "Write the script, generate it, and take the result away as a file.",
   },
   {
@@ -443,6 +444,13 @@ const PAGES: {
       "An idea becomes an animated story, drawn and timed to your voice.",
   },
   {
+    key: "toon3d",
+    label: "3D cartoon",
+    title: "3D cartoon",
+    blurb:
+      "An idea becomes a funny 3D story, acted by round characters in your voices.",
+  },
+  {
     key: "cutout",
     label: "2D animation",
     title: "2D animation",
@@ -457,6 +465,8 @@ const PAGES: {
       "An idea becomes a 3D video that shows how something works, narrated for you.",
   },
   {
+    // Put away because it is not used, not removed: take this line out to list it again.
+    hidden: true,
     key: "explainer",
     label: "Explainer",
     title: "Explainers",
@@ -1083,8 +1093,6 @@ function App() {
 
   const builtins = catalog?.voices.length ? catalog.voices : FALLBACK_VOICES;
   const chosen = builtins.find((v) => v.key === voiceNow) ?? null;
-  /** The person's own clones, which are the only ones they can rename or delete. */
-  const mine = builtins.filter((v) => v.saved);
 
   const ready = status === "ready";
   // A cloned voice can be deleted from under a brief, so this is a real check
@@ -1665,26 +1673,7 @@ function App() {
                 title="Your cloned voices"
                 note="Renaming one changes how it is listed everywhere. Deleting it removes the recording too, and anything still set to it falls back to a built-in voice."
               >
-                {mine.length ? (
-                  mine.map((v) => (
-                    <div className="saved-row" key={v.key}>
-                      <input
-                        type="text"
-                        aria-label="Voice name"
-                        defaultValue={v.label}
-                        onBlur={(e) => onRenameVoice(v.key, e.target.value)}
-                      />
-                      <button className="btn danger tiny" onClick={() => onForgetVoice(v.key)}>
-                        Delete voice
-                      </button>
-                    </div>
-                  ))
-                ) : (
-                  <p className="hint muted">
-                    None yet. Clone one above and it appears in the voice list beside the
-                    built-in ones, marked as yours.
-                  </p>
-                )}
+                <SavedVoices changed={catalog} onRename={onRenameVoice} onForget={onForgetVoice} />
               </Block>
             </>
           )}
@@ -1697,6 +1686,7 @@ function App() {
 
           {/* ── Explainer ──────────────────────────────────────────────── */}
           {keep("cartoon", <Cartoon />)}
+          {keep("toon3d", <Cartoon kind={ROUND} />)}
           {keep("cutout", <Cartoon kind={FLAT} />)}
           {keep("explain3d", <Cartoon kind={LESSON} />)}
           {keep("explainer", <Explainer />)}
@@ -1871,6 +1861,16 @@ function Icon({ name }: { name: Page | "sun" | "moon" }) {
           <path d="M9.6 9h.01M14.4 9h.01" />
           <path d="M9.4 12.1c1.5 1.3 3.7 1.3 5.2 0" />
           <path d="M8.6 18.4 8 21.2M15.4 18.4l.6 2.8" />
+        </svg>
+      );
+    // The same head under a palm-leaf hat, which is Pu Mao in the round.
+    case "toon3d":
+      return (
+        <svg {...common}>
+          <path d="M2.8 9.6c2.4 1.5 5.6 2.2 9.2 2.2s6.8-.7 9.2-2.2" />
+          <path d="M6.4 10.9C6.4 6.6 8.7 3.6 12 3.6s5.6 3 5.6 7.3" />
+          <path d="M6.6 12c.2 4.6 2.3 7.8 5.4 7.8s5.2-3.2 5.4-7.8" />
+          <path d="M9.8 14.2h.01M14.2 14.2h.01M10.2 16.6c1.1.8 2.5.8 3.6 0" />
         </svg>
       );
     // A box, which is what 3D looks like in one line.

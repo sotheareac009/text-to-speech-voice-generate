@@ -112,7 +112,7 @@ Open `.env` and add your own `POLLINATIONS_API_KEY` if you want full-size pictur
 
 Start both parts (next section), then make the smallest things first:
 
-1. **Studio:** type a sentence and generate speech. The first time also downloads the voice model, about 5 GB.
+1. **Voice Studio:** type a sentence and generate speech. The first time also downloads the voice model, about 5 GB.
 2. **Cartoon:** choose 15 seconds and one language.
 
 ## 3. Start it every day
@@ -139,9 +139,9 @@ If you installed the app from a DMG, open Throughline from Applications instead 
 
 ## 4. Use each page
 
-### Studio and Voices
+### Voice Studio and Voices
 
-**Studio** turns text into speech. Click the voice or the reading style to change them. **Voices** makes a new voice from a clean sample of 20 to 30 seconds. Only clone a voice you have permission to use.
+**Voice Studio** turns text into speech. Click the voice or the reading style to change them. **Voices** makes a new voice from a clean sample of 20 to 30 seconds. Only clone a voice you have permission to use. **Your cloned voices** lists them ten to a page, and the search box finds one by name.
 
 The button beside the theme button opens the voice settings. They are shared by every page.
 
@@ -171,8 +171,10 @@ You can press **Pause** while either one is working. It finishes the line or scr
    - **Create character** opens a window where you enter a name and appearance. You can also choose or paste a picture, and AI draws that person as a cartoon character and fills in the appearance for you to change. The drawing appears there, and your next cartoon uses it.
    - The characters you already have are listed below the button. Click one to use it (with **Test** or your own formula, you then choose who they play). You can also rename or delete them there.
 3. Choose the length (15 to 90 seconds), the shape (9:16, 16:9 or both), the languages, the captions and the music level.
-4. Press **Write the script**. Read it and correct it: this is the cheapest moment to change something.
-   With the **Test** formula you can also turn on **Promote a product or service** under the script. Type its name and a description, and choose how much it adds to the video: 10 or 15 seconds. For the banner, choose **Use my banner** and upload your finished one, wide or tall: it is shown whole, in its own shape. Or choose **Make it for me**, and one is made from the name and, if you add it, a picture of the product. Then press **Write the script**. Somebody in the story brings it up just before the ending, and the banner stands in the scene. Only what you write in the description is said about it. With **Several at once**, every story told with **Test** promotes the same thing. It works the same on the 2D animation page.
+4. Click **Script type** to open it, and choose one if you want: **Deep story**, **Easy to understand**, **Funny**, **Science**, **Emotional**, **Motivation**, **Life lesson**, **Mystery**, **Scary**, **Exciting** or **Surprise ending**. You can choose more than one. It works with any formula, and with none chosen the script is written the normal way. The 3D cartoon, 2D animation and 3D explainer pages have it too.
+   Press **Write the script**. Read it and correct it: this is the cheapest moment to change something.
+   When people in the formula speak in their own voices, an **ⓘ** icon appears beside the button, and on that formula's row under **Story formula**. It is on the Cartoon, 3D cartoon and 2D animation pages. Click it to see how to write who is speaking, with examples to copy, before you change the script or paste your own.
+   With any formula you can also turn on **Promote a product or service** under the script. Type its name and a description, and choose how much it adds to the video: 10 or 15 seconds. For the banner, choose **Use my banner** and upload your finished one, wide or tall: it is shown whole, in its own shape. Or choose **Make it for me**, and one is made from the name and, if you add it, a picture of the product. Then press **Write the script**. Somebody in the story, or the storyteller, brings it up just before the ending, and the banner stands in the scene. Only what you write in the description is said about it. With **Several at once**, every story promotes the same thing. It works the same on the 3D cartoon and 2D animation pages.
 5. Press **Make the cartoon**.
 
 A cartoon takes a long time, because every frame is drawn on your computer. You can pause and press **Resume** later. The voice and the frames already drawn are kept.
@@ -198,6 +200,19 @@ You can pause at any time, even while it is speaking. **Resume** keeps every lin
 
 The first one takes about a minute longer, because the drawing kit sets itself up. It needs `brew install cairo pkgconf`.
 
+### 3D cartoon
+
+The same comedy stories as the Cartoon page, acted by round 3D people. The steps are the same: idea, formula, characters and voices, script, then **Make the 3D cartoon**. These are different:
+
+- **Real 3D.** Rounded people with light, shine and soft shadows, and no black lines around them.
+- **Lips follow the voice.** Whoever speaks opens their mouth as loudly as the voice does. With several languages, the film is drawn again for each one so that the lips still fit.
+- **Camera.** Most lines get a new shot. Where the story needs it, such as cooking, somebody arriving or a surprise, the camera glides round the people in one long shot, moves in close, then draws back.
+- **Characters.** ពូម៉ៅ is there already. The page has its own list: press **Create character** to make somebody new in 3D, from words or a picture. A character can be an animal.
+- **Length** goes from 15 to 90 seconds.
+- **Time.** Most of the wait is Claude building the story and checking its own pictures. Drawing the frames takes minutes, not hours.
+
+Promotions, captions, 9:16 and 16:9, **Change voice**, pause and **Resume**, lists of ideas, covers and publishing work as they do on the Cartoon page.
+
 ### 3D explainer
 
 A short 3D video that shows how something works or why something goes wrong. The steps are idea, script, then **Make the 3D explainer**. There is no story formula and no character to choose. These are different:
@@ -210,6 +225,8 @@ A short 3D video that shows how something works or why something goes wrong. The
 Languages, 9:16 and 16:9, captions, **Change voice**, pause and **Resume**, lists of ideas and publishing work as they do on the Cartoon page.
 
 ### Explainer
+
+This page is hidden from the menu. To show it again, remove `hidden: true` from `explainer` in `src/App.tsx`.
 
 Makes a teaching video. Enter the topic, the length and the language. It writes the lesson, speaks it and draws the steps to match the voice.
 

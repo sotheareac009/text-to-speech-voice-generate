@@ -1,8 +1,8 @@
 /**
  * A product or a service to promote in the story, under the script.
  *
- * Only the Test formula has it: people talk there, so one of them can bring it
- * up. It is told just before the twist and its seconds come on top of the
+ * Every formula has it: one of the people brings it up, or the storyteller
+ * does. It is told just before the twist and its seconds come on top of the
  * story's. A banner stands in the scene: one of their own, in its own shape, or
  * one made from the name and a picture. No picture is ever redrawn, so the
  * product looks like itself.
@@ -22,8 +22,8 @@ export const NO_PROMO: KeptPromo = { on: false, name: "", about: "", seconds: 10
 export const promoToSend = ({ on, own, name, about, seconds, picture, banner }: KeptPromo): Promo | undefined =>
   on && name.trim() ? { name: name.trim(), about: about.trim(), seconds, ...(picture && { picture }), ...(own && banner && { banner }) } : undefined;
 
-/** Khmer is written with invisible breaks, so they do not count, and nor do spaces. */
-const bare = (text: string) => text.toLowerCase().replace(/[\s\u200b-\u200d\ufeff`"]/g, "");
+/** Khmer is written with invisible breaks, so they do not count, and nor do spaces and marks. */
+const bare = (text: string) => text.toLowerCase().replace(/[\s\p{P}\u200b-\u200d\ufeff`]/gu, "");
 export const saysName = (script: string, name: string) => bare(script).includes(bare(name));
 
 export function PromoBox({
